@@ -1483,6 +1483,63 @@ export async function voteCommunitySubmission(id: string, value: 1 | -1): Promis
   })
 }
 
+export interface CommunitySubmissionDetail extends CommunitySubmission {
+  corrections: { id: string; payload: Record<string, unknown>; created_at: string }[]
+  voteSum: number
+  voteCount: number
+}
+
+export async function getCommunitySubmission(id: string): Promise<CommunitySubmissionDetail> {
+  const body = await apiFetch<{ submission: CommunitySubmissionDetail }>(
+    `/api/community/submissions/${encodeURIComponent(id)}`,
+    { headers: authHeaders({ Accept: 'application/json' }) },
+  )
+  return body.submission
+}
+
+export async function submitCorrection(id: string, payload: Record<string, unknown>): Promise<void> {
+  await apiFetch(`/api/community/submissions/${encodeURIComponent(id)}/corrections`, {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' }),
+    body: JSON.stringify({ payload }),
+  })
+}
+
+export async function resolveCommunitySubmission(id: string, outcome: 'confirmed' | 'contested' | 'removed'): Promise<void> {
+  await apiFetch(`/api/admin/community/${encodeURIComponent(id)}/resolve`, {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' }),
+    body: JSON.stringify({ outcome }),
+  })
+}
+
+export async function moderateResource(id: string, state: 'approved' | 'quarantined' | 'removed'): Promise<void> {
+  await apiFetch(`/api/admin/resources/${encodeURIComponent(id)}/moderate`, {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' }),
+    body: JSON.stringify({ state }),
+  })
+}
+
+export async function rateResource(id: string, rating: number): Promise<void> {
+  await apiFetch(`/api/resources/${encodeURIComponent(id)}/ratings`, {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' }),
+    body: JSON.stringify({ rating }),
+  })
+}
+
+export async function downloadResourceBlob(id: string): Promise<Blob> {
+  const token = getSessionToken()
+  if (!token) throw new Error('Not authenticated')
+  const resp = await fetch(`/api/resources/${encodeURIComponent(id)}/download`, {
+    headers: { 'X-Session-Token': token },
+  })
+  await throwIfUnauthorized(resp)
+  if (!resp.ok) throw new Error(`Download failed: HTTP ${resp.status}`)
+  return await resp.blob()
+}
+
 export interface ArchResource {
   id: string
   sha256: string
@@ -1557,4 +1614,115 @@ export function trackLocalEvent(name: string, payload?: Record<string, unknown>)
       keepalive: true,
     }).catch(() => {})
   } catch { /* analytics never breaks the app */ }
+}
+
+// ── Student Portal session (user-assisted CAPTCHA) ─────────────────────────
+// Portal auth is independent from Academia auth. The password is used once at
+// submit and never stored; only the portal token persists (sessionStorage).
+// Backend returns raw upstream HTML; parsing uses the tested portalParse
+// functions so JSP shapes never leak into components.
+
+const PORTAL_TOKEN_KEY = 'arch.portalToken'
+
+export function getPortalToken(): string | null {
+  try {
+    return sessionStorage.getItem(PORTAL_TOKEN_KEY)
+  } catch {
+    return null
+  }
+}
+
+function setPortalToken(token: string | null): void {
+  try {
+    if (token) sessionStorage.setItem(PORTAL_TOKEN_KEY, token)
+    else sessionStorage.removeItem(PORTAL_TOKEN_KEY)
+  } catch { /* ignore */ }
+}
+
+export function clearPortalToken(): void {
+  setPortalToken(null)
+}
+
+export interface PortalCaptcha {
+  attemptId: string
+  captchaPng: string
+  mime: string
+}
+
+export async function startPortalSession(username: string): Promise<PortalCaptcha> {
+  const resp = await fetch('/portal/session/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ username }),
+  })
+  if (!resp.ok) {
+    let detail = `Portal unreachable: HTTP ${resp.status}`
+    try {
+      const body = (await resp.clone().json()) as { error?: string }
+      if (body?.error) detail = body.error
+    } catch { /* keep default */ }
+    throw new Error(detail)
+  }
+  return (await resp.json()) as PortalCaptcha
+}
+
+export async function submitPortalSession(
+  attemptId: string,
+  username: string,
+  password: string,
+  captchaText: string,
+): Promise<string> {
+  const resp = await fetch('/portal/session/submit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ attemptId, username, password, captchaText }),
+  })
+  if (!resp.ok) {
+    let detail = `Portal login failed: HTTP ${resp.status}`
+    try {
+      const body = (await resp.clone().json()) as { error?: string }
+      if (body?.error) detail = body.error
+    } catch { /* keep default */ }
+    throw new Error(detail)
+  }
+  const body = (await resp.json()) as { portalToken?: string }
+  if (!body.portalToken) throw new Error('Portal login failed: no session issued')
+  setPortalToken(body.portalToken)
+  return body.portalToken
+}
+
+async function portalPost(path: string, payload: Record<string, unknown>): Promise<{ html: string; retrievedAt: string }> {
+  const token = getPortalToken()
+  if (!token) throw new Error('Portal not connected [portal_session_expired]')
+  const resp = await fetch(path, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'X-Portal-Token': token,
+    },
+    body: JSON.stringify(payload),
+  })
+  if (resp.status === 401) {
+    setPortalToken(null)
+    throw new Error('Portal session expired — reconnect [portal_session_expired]')
+  }
+  if (!resp.ok) throw new Error(`Portal request failed: HTTP ${resp.status}`)
+  return (await resp.json()) as { html: string; retrievedAt: string }
+}
+
+/** Menu navigation: attendance=9, marks=13, grades=8, course-status=84. */
+export const PORTAL_FORM = {
+  ATTENDANCE: 9,
+  MARKS: 13,
+  GRADES: 8,
+  COURSE_STATUS: 84,
+} as const
+
+export function fetchPortalReport(formId: number): Promise<{ html: string; retrievedAt: string }> {
+  return portalPost('/portal/report', { formId })
+}
+
+export function fetchPortalInner(subjectId: string): Promise<{ html: string; retrievedAt: string }> {
+  return portalPost('/portal/inner', { subjectId })
 }
