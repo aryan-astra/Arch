@@ -48,3 +48,12 @@ head-index.css
 
 # Local Netlify folder
 .netlify
+
+# Local runtime data (sqlite db, uploads, worker state) — never commit
+data/
+.wrangler/
+
+# Documentation policy: only README.md is tracked. All other markdown
+# (plans, reports, discovery notes) stays local-only and is never committed.
+*.md
+!README.md
