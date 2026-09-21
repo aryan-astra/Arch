@@ -27,6 +27,16 @@ export default defineConfig(({ mode }) => {
       // Auth + proxy requests go to the Express backend on :3001
       '/auth': { target: 'http://localhost:3001', changeOrigin: false },
       '/proxy': { target: 'http://localhost:3001', changeOrigin: false },
+      '/portal': { target: 'http://localhost:3001', changeOrigin: false },
+      // Local Arch API (community/resources/analytics/reputation/admin).
+      // Production is same-origin with the backend; these dev-only entries
+      // mirror that routing. Listed explicitly (not bare '/api') so the
+      // legacy SRM fallback proxy below keeps working.
+      '/api/community': { target: 'http://localhost:3001', changeOrigin: false },
+      '/api/resources': { target: 'http://localhost:3001', changeOrigin: false },
+      '/api/analytics': { target: 'http://localhost:3001', changeOrigin: false },
+      '/api/reputation': { target: 'http://localhost:3001', changeOrigin: false },
+      '/api/admin': { target: 'http://localhost:3001', changeOrigin: false },
       // Legacy /api/* kept for fallback (hardcoded cookies)
       '/api': {
         target: 'https://academia.srmist.edu.in/srm_university/academia-academic-services',
