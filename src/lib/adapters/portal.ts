@@ -4,8 +4,12 @@
 // - Login page: .../srmiststudentportal/students/loginManager/youLogin.jsp
 //   with NetID textbox + password box + image CAPTCHA (blob URL, refresh
 //   button) + Login button; posts to LoginServlet; failures raise an
-//   assertive "Invalid credentials" alert. The Academia password was rejected
-//   twice with fresh CAPTCHAs — portal credentials are INDEPENDENT.
+//   assertive "Invalid credentials" alert. Six attempts with owner-supplied
+//   passwords (including the desktop-verified one, both captcha cases) all
+//   failed from the automated browser (navigator.webdriver=true) while the
+//   same password works on a normal desktop: the portal rejects automation,
+//   so recon-by-script is a dead end. Use a user-exported HAR or the
+//   user-assisted product flow instead; never retry blindly (lockout risk).
 // - CAPTCHA is mandatory on every login attempt (new image per load).
 //   Product flow must stay user-assisted: show the image, user types text.
 // - Post-login pages (attendance/marks JSPs) remain UNOBSERVED — this adapter
