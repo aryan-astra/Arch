@@ -134,8 +134,9 @@ function registerLocalRoutes(app, deps) {
       ...r,
       scope: JSON.parse(r.scope || '{}'),
       payload: JSON.parse(r.payload || '{}'),
-      corrections: d.prepare('SELECT COUNT(*) AS n FROM community_corrections WHERE submission_id = ?').get(r.id).n,
-      votes: d.prepare('SELECT COALESCE(SUM(value), 0) AS s FROM submission_votes WHERE submission_id = ?').get(r.id).s,
+      correctionsCount: d.prepare('SELECT COUNT(*) AS n FROM community_corrections WHERE submission_id = ?').get(r.id).n,
+      voteSum: d.prepare('SELECT COALESCE(SUM(value), 0) AS s FROM submission_votes WHERE submission_id = ?').get(r.id).s,
+      voteCount: d.prepare('SELECT COUNT(*) AS n FROM submission_votes WHERE submission_id = ?').get(r.id).n,
     }))
     res.json({ ok: true, submissions: out })
   })

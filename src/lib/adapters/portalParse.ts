@@ -145,6 +145,24 @@ export function parsePortalMarkDetails(html: string): PortalMarkComponent[] {
   return components
 }
 
+/**
+ * Numeric drill-down subject ids in row order (observed request pattern:
+ * iden=1&hdnSubjectId=<numeric>&status=2). Zipped with marks rows by the
+ * caller; lengths may mismatch when the page changes — never assume.
+ */
+export function extractPortalSubjectIds(html: string): string[] {
+  const ids: string[] = []
+  const seen = new Set<string>()
+  for (const m of html.matchAll(/hdnSubjectId['"]?\s*[:=]\s*['"]?(\d+)/g)) {
+    const id = m[1] ?? ''
+    if (id && !seen.has(id)) {
+      seen.add(id)
+      ids.push(id)
+    }
+  }
+  return ids
+}
+
 /** Grade history + credit summary. */
 export function parsePortalGrades(html: string): PortalGradeSummary {
   const doc = parseDocument(html)
