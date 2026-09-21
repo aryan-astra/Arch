@@ -488,6 +488,11 @@ export async function fetchAttendance(): Promise<LiveAttendanceResult> {
     },
   })
   await throwIfUnauthorized(resp)
+  // Live recon (Sep 2026): upstream returns 403 "Page inaccessible" for
+  // My_Attendance between semesters. Say so plainly instead of "server error".
+  if (resp.status === 403) {
+    throw new Error('Academia currently denies access to attendance (HTTP 403) — it may be disabled between semesters')
+  }
   if (!resp.ok) throw new Error(`Server error: HTTP ${resp.status}`)
   const html = await resp.text()
   assertNotLoggedOutHtml(html)
@@ -922,8 +927,24 @@ function classifyCalendarType(title: string): AcademicCalendarEvent['type'] {
   return 'event'
 }
 
+// Live recon (Sep 2026): Academic Reports serves ONLY Academic_Planner_2026_27_ODD;
+// the 2025_26 planners are gone from nav. Year is derived from the link name
+// (e.g. Academic_Planner_2026_27_ODD → odd year 2026) instead of hardcoding.
+export function plannerYearFromLink(linkName: string, semester: 'odd' | 'even'): number {
+  const m = linkName.match(/(\d{4})_(\d{2})/)
+  if (!m) return semester === 'odd' ? 2025 : 2026
+  const first = parseInt(m[1] ?? '', 10)
+  const second = parseInt(m[2] ?? '', 10)
+  if (!Number.isFinite(first) || !Number.isFinite(second)) return semester === 'odd' ? 2025 : 2026
+  return semester === 'odd' ? first : 2000 + second
+}
+
 // Exported for unit testing against sanitized fixtures.
-export function parsePlannerEvents(html: string, semester: 'odd' | 'even'): AcademicCalendarEvent[] {
+export function parsePlannerEvents(
+  html: string,
+  semester: 'odd' | 'even',
+  yearOverride?: number,
+): AcademicCalendarEvent[] {
   const plannerHtml = extractPlannerInnerHtml(html)
   const parser = new DOMParser()
   const doc = parser.parseFromString(plannerHtml, 'text/html')
@@ -931,7 +952,9 @@ export function parsePlannerEvents(html: string, semester: 'odd' | 'even'): Acad
   if (!table) return []
 
   const months = semester === 'odd' ? [7, 8, 9, 10, 11, 12] : [1, 2, 3, 4, 5, 6]
-  const year = semester === 'odd' ? 2025 : 2026
+  const year = typeof yearOverride === 'number' && Number.isFinite(yearOverride)
+    ? yearOverride
+    : (semester === 'odd' ? 2025 : 2026)
   const events: AcademicCalendarEvent[] = []
 
   Array.from(table.querySelectorAll('tr')).forEach((row, rowIdx) => {
@@ -1021,25 +1044,26 @@ async function fetchPlannerPageCached(linkName: string): Promise<string> {
 }
 
 export async function fetchAcademicCalendarEvents(): Promise<AcademicCalendarEvent[]> {
-  const [oddResult, evenResult] = await Promise.allSettled([
-    fetchPlannerPageCached('Academic_Planner_2025_26_ODD'),
-    fetchPlannerPageCached('Academic_Planner_2025_26_EVEN'),
-  ])
+  // Rollover-aware candidates, newest first. Any subset may 404; merged
+  // successes win and an error surfaces only when everything fails.
+  const candidates = [
+    'Academic_Planner_2026_27_ODD',
+    'Academic_Planner_2025_26_ODD',
+    'Academic_Planner_2025_26_EVEN',
+  ]
+  const settled = await Promise.allSettled(candidates.map((link) => fetchPlannerPageCached(link)))
 
   const events: AcademicCalendarEvent[] = []
-  if (oddResult.status === 'fulfilled') {
-    events.push(...parsePlannerEvents(oddResult.value, 'odd'))
-  }
-  if (evenResult.status === 'fulfilled') {
-    events.push(...parsePlannerEvents(evenResult.value, 'even'))
-  }
+  settled.forEach((result, idx) => {
+    if (result.status !== 'fulfilled') return
+    const link = candidates[idx] ?? ''
+    const semester = /EVEN/i.test(link) ? 'even' : 'odd'
+    events.push(...parsePlannerEvents(result.value, semester, plannerYearFromLink(link, semester)))
+  })
   if (events.length === 0) {
-    const reason = oddResult.status === 'rejected'
-      ? oddResult.reason
-      : evenResult.status === 'rejected'
-        ? evenResult.reason
-        : new Error('No academic calendar events found')
-    throw reason instanceof Error ? reason : new Error('Failed to load academic calendar')
+    const firstRejection = settled.find((r) => r.status === 'rejected')
+    const reason = firstRejection && firstRejection.status === 'rejected' ? firstRejection.reason : null
+    throw reason instanceof Error ? reason : new Error('No academic calendar events found')
   }
 
   return events.sort((a, b) => (
@@ -1242,6 +1266,46 @@ export async function fetchNotificationCount(): Promise<number> {
     const msg = (err as Error).message ?? ''
     if (msg.includes('Session expired') || msg.includes('Not authenticated')) throw err
     return 0
+  }
+}
+
+export interface UpstreamNotification {
+  id: string
+  title: string
+  date: string
+  read: boolean
+}
+
+// Live recon (Sep 2026): GET /notifications/get?channel=1 returns
+// {"notification_list":[...],"status":"success"}. Item shape is unverified
+// (list was empty) — parsed tolerantly, never assumed.
+export async function fetchNotificationList(): Promise<UpstreamNotification[]> {
+  const token = getSessionToken()
+  if (!token) return []
+  try {
+    const response = await fetch('/proxy/notifications/get?channel=1', {
+      headers: { 'Accept': 'application/json, */*', 'X-Session-Token': token },
+    })
+    await throwIfUnauthorized(response)
+    if (!response.ok) return []
+    const text = await response.text()
+    if (!text.trim()) return []
+    const body = JSON.parse(text) as { notification_list?: unknown; status?: unknown }
+    const list = Array.isArray(body?.notification_list) ? body.notification_list : []
+    return list.map((item, idx) => {
+      const record = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
+      const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+      return {
+        id: str(record.id || record.notification_id) || `notif-${idx}`,
+        title: str(record.title || record.message || record.text),
+        date: str(record.date || record.created_at || record.time),
+        read: record.read === true || record.is_read === true,
+      }
+    })
+  } catch (err) {
+    const msg = (err as Error).message ?? ''
+    if (msg.includes('Session expired') || msg.includes('Not authenticated')) throw err
+    return []
   }
 }
 
