@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Home, BarChart2, Clock3, CalendarDays, TrendingUp, User, UtensilsCrossed, Check, Users, BookOpen } from "lucide-react"
+import { Home, BarChart2, Clock3, CalendarDays, TrendingUp, User, UtensilsCrossed, Check, Users, BookOpen, Globe } from "lucide-react"
 import { CartesianGrid, Area, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import {
   classesSafeToMiss, classesNeededToReach,
@@ -7,8 +7,10 @@ import {
 import type { AttendanceCourse, InternalMark, StudentInfo } from "./data/real-data"
 import { DAY_KEYS, DAY_LONG_LABEL, DAY_SHORT_LABEL, MEAL_LABEL, MEAL_WINDOW_TEXT, getActiveMeal, getDayKeyFromDate, getDayTypeFromDate, getMenuForDay, isNonVegItem } from "./data/mess-schedule"
 import type { MessDayKey, MessMealKey } from "./data/mess-schedule"
-import { BATCH2_TIMETABLE, getTodayClasses, fetchAttendance, fetchCurrentDayOrder, fetchProfilePatch, fetchTimetableProfileAndCredits, fetchAcademicCalendarEvents, fetchNotificationCount, fetchPushDesignStatus, fetchPushPublicKey, savePushSubscription, fetchAdminSelfMetrics, fetchStudentPhotoUrl, loginUser, logoutUser, getSessionToken, tryAutoRelogin, listCommunitySubmissions, submitCommunityEntry, voteCommunitySubmission, listResources, checkResourceDuplicate, sendTestPush, fetchMyReputation, fetchAdminOverview } from "./lib/api"
-import type { AcademicCalendarEvent, AdminSelfMetrics, CommunitySubmission, ArchResource, AdminOverview } from "./lib/api"
+import { BATCH2_TIMETABLE, getTodayClasses, fetchAttendance, fetchCurrentDayOrder, fetchProfilePatch, fetchTimetableProfileAndCredits, fetchAcademicCalendarEvents, fetchNotificationCount, fetchPushDesignStatus, fetchPushPublicKey, savePushSubscription, fetchAdminSelfMetrics, fetchStudentPhotoUrl, loginUser, logoutUser, getSessionToken, tryAutoRelogin, listCommunitySubmissions, submitCommunityEntry, voteCommunitySubmission, getCommunitySubmission, submitCorrection, resolveCommunitySubmission, listResources, checkResourceDuplicate, rateResource, moderateResource, downloadResourceBlob, sendTestPush, fetchMyReputation, fetchAdminOverview, startPortalSession, submitPortalSession, fetchPortalReport, fetchPortalInner, getPortalToken, clearPortalToken, PORTAL_FORM, trackLocalEvent } from "./lib/api"
+import type { AcademicCalendarEvent, AdminSelfMetrics, CommunitySubmission, CommunitySubmissionDetail, ArchResource, AdminOverview, PortalCaptcha } from "./lib/api"
+import { parsePortalAttendance, parsePortalMarks, parsePortalMarkDetails, parsePortalGrades, extractPortalSubjectIds } from "./lib/adapters/portalParse"
+import type { PortalAttendance, PortalMark, PortalMarkComponent, PortalGradeSummary } from "./lib/adapters/portalParse"
 import * as sessionStorageLib from "./lib/storage"
 import { persistCredentials, clearCredentials, isAutoReloginOptedIn, setAutoReloginOptIn, hasStoredCredentials } from "./lib/credentials"
 import { ExpandableNav } from "./components/expandable-tabs"
@@ -50,7 +52,7 @@ const EMPTY_STUDENT: StudentInfo = {
 }
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
-type Screen = "home" | "attendance" | "schedule" | "calendar" | "marks" | "mess" | "profile" | "cooking" | "community" | "resources"
+type Screen = "home" | "attendance" | "schedule" | "calendar" | "marks" | "mess" | "profile" | "cooking" | "community" | "resources" | "portal"
 type LoginStep = "email" | "password"
 const THEME_OPTIONS = [
   { key: "dark", label: "Midnight" },
@@ -147,9 +149,9 @@ const CURRENT_RUNTIME_BUILD = 'marks-hotfix-2026-03-29-01'
 const SPECIAL_FRUIT_SURPRISES = ['✨', '🍉', '🍍', '🥭', '🍓'] as const
 const QUICK_DOCK_STORAGE_KEY = 'arch.quickDockTabs.v1'
 const FLOATING_LAYOUT_STORAGE_KEY = 'arch.floatingDockLayout.v1'
-const FLOATING_TAB_ORDER: Screen[] = ['home', 'attendance', 'schedule', 'calendar', 'marks', 'mess', 'community', 'resources', 'profile']
+const FLOATING_TAB_ORDER: Screen[] = ['home', 'attendance', 'schedule', 'calendar', 'marks', 'mess', 'community', 'resources', 'portal', 'profile']
 const FLOATING_DOCK_DEFAULT_ORDER: Screen[] = ['home', 'attendance', 'schedule', 'calendar', 'marks', 'profile']
-const FLOATING_TAB_KEYS = new Set<Screen>(['home', 'attendance', 'schedule', 'calendar', 'marks', 'mess', 'community', 'resources', 'profile'])
+const FLOATING_TAB_KEYS = new Set<Screen>(['home', 'attendance', 'schedule', 'calendar', 'marks', 'mess', 'community', 'resources', 'portal', 'profile'])
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>
   readonly userChoice: Promise<{ outcome: "accepted" | "dismissed" }>
@@ -160,7 +162,7 @@ function normalizeFloatingDockLayout(source: unknown): Screen[] {
   const seen = new Set<Screen>()
   const out: Screen[] = []
   for (const item of source) {
-    if ((item === 'home' || item === 'attendance' || item === 'schedule' || item === 'calendar' || item === 'marks' || item === 'mess' || item === 'community' || item === 'resources' || item === 'profile') && !seen.has(item)) {
+    if ((item === 'home' || item === 'attendance' || item === 'schedule' || item === 'calendar' || item === 'marks' || item === 'mess' || item === 'community' || item === 'resources' || item === 'portal' || item === 'profile') && !seen.has(item)) {
       seen.add(item)
       out.push(item)
     }
@@ -3057,7 +3059,7 @@ const COMMUNITY_KINDS = ['room', 'classroom', 'cabin', 'location', 'tech-park', 
 
 // Community board: scoped student knowledge. Official SRM data is never
 // overridden here — everything renders as community-sourced with its state.
-function CommunityScreen() {
+function CommunityScreen({ isAdmin }: { isAdmin: boolean }) {
   const [kind, setKind] = useState('')
   const [items, setItems] = useState<CommunitySubmission[]>([])
   const [loading, setLoading] = useState(false)
@@ -3066,6 +3068,9 @@ function CommunityScreen() {
   const [formTitle, setFormTitle] = useState('')
   const [formDetails, setFormDetails] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [detail, setDetail] = useState<CommunitySubmissionDetail | null>(null)
+  const [correctionText, setCorrectionText] = useState('')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -3100,9 +3105,50 @@ function CommunityScreen() {
   const handleVote = async (id: string, value: 1 | -1) => {
     try {
       await voteCommunitySubmission(id, value)
+      trackLocalEvent('community.vote', { id })
       await load()
     } catch (err) {
       setError((err as Error).message ?? 'Vote failed')
+    }
+  }
+
+  const toggleCorrections = async (id: string) => {
+    if (expandedId === id) {
+      setExpandedId(null)
+      setDetail(null)
+      return
+    }
+    try {
+      setDetail(await getCommunitySubmission(id))
+      setExpandedId(id)
+      setCorrectionText('')
+    } catch (err) {
+      setError((err as Error).message ?? 'Failed to load corrections')
+    }
+  }
+
+  const handleCorrection = async (id: string) => {
+    if (!correctionText.trim()) return
+    try {
+      await submitCorrection(id, { text: correctionText.trim() })
+      trackLocalEvent('community.correct', { id })
+      setCorrectionText('')
+      setDetail(await getCommunitySubmission(id))
+      await load()
+    } catch (err) {
+      setError((err as Error).message ?? 'Correction failed')
+    }
+  }
+
+  const handleResolve = async (id: string, outcome: 'confirmed' | 'contested' | 'removed') => {
+    try {
+      await resolveCommunitySubmission(id, outcome)
+      trackLocalEvent('community.resolve', { id, outcome })
+      setExpandedId(null)
+      setDetail(null)
+      await load()
+    } catch (err) {
+      setError((err as Error).message ?? 'Resolve failed')
     }
   }
 
@@ -3127,7 +3173,7 @@ function CommunityScreen() {
       {error && <div className="profile-alert-note">{error}</div>}
       <div className="card-group">
         {loading && <div className="card-row"><span className="card-row-key">Loading…</span></div>}
-        {!loading && items.length === 0 && (
+        {!loading && !error && items.length === 0 && (
           <div className="card-row"><span className="card-row-key">Nothing here yet — be the first to share.</span></div>
         )}
         {items.map((item) => (
@@ -3136,11 +3182,43 @@ function CommunityScreen() {
             <span className="card-row-val" style={{ whiteSpace: 'normal' }}>
               {String((item.payload as Record<string, unknown>).details ?? '')}
             </span>
-            <span style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, opacity: 0.8 }}>
+            <span style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, opacity: 0.8, flexWrap: 'wrap' }}>
               <span>{item.kind} · {item.state} · ★ {item.voteSum ?? 0}</span>
               <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void handleVote(item.id, 1) }} aria-label="Mark useful">+1</button>
               <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void handleVote(item.id, -1) }} aria-label="Mark not useful">−1</button>
+              <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void toggleCorrections(item.id) }}>
+                {expandedId === item.id ? 'Hide' : `Corrections (${item.correctionCount ?? item.correctionsCount ?? 0})`}
+              </button>
             </span>
+            {expandedId === item.id && detail && (
+              <span style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%', fontSize: 12 }}>
+                {(detail.corrections ?? []).map((c) => (
+                  <span key={c.id} className="card-row-val" style={{ whiteSpace: 'normal' }}>
+                    Correction: {String((c.payload as Record<string, unknown>).text ?? JSON.stringify(c.payload))}
+                  </span>
+                ))}
+                {(detail.corrections ?? []).length === 0 && (
+                  <span className="card-row-val">No corrections yet — competing claims stay visible here.</span>
+                )}
+                <span style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    className="theme-select" value={correctionText} maxLength={500}
+                    onChange={(e) => setCorrectionText(e.target.value)}
+                    placeholder="Propose a correction (creates a new record)" style={{ flex: 1 }}
+                  />
+                  <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void handleCorrection(item.id) }}>
+                    Add
+                  </button>
+                </span>
+                {isAdmin && (
+                  <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void handleResolve(item.id, 'confirmed') }}>Confirm</button>
+                    <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void handleResolve(item.id, 'contested') }}>Contest</button>
+                    <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void handleResolve(item.id, 'removed') }}>Remove</button>
+                  </span>
+                )}
+              </span>
+            )}
           </div>
         ))}
       </div>
@@ -3183,7 +3261,7 @@ function CommunityScreen() {
 }
 
 // Question-paper library: metadata search, SHA-256 dedupe check, upload.
-function ResourcesScreen() {
+function ResourcesScreen({ isAdmin }: { isAdmin: boolean }) {
   const [subject, setSubject] = useState('')
   const [items, setItems] = useState<ArchResource[]>([])
   const [loading, setLoading] = useState(false)
@@ -3194,6 +3272,48 @@ function ResourcesScreen() {
   const [metaUnit, setMetaUnit] = useState('1')
   const [metaSubject, setMetaSubject] = useState('')
   const [metaExam, setMetaExam] = useState('')
+  const [ratingFor, setRatingFor] = useState('')
+
+  const handleDownload = async (id: string, filename: string) => {
+    setError('')
+    try {
+      const blob = await downloadResourceBlob(id)
+      trackLocalEvent('resource.download', { id })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000)
+    } catch (err) {
+      setError((err as Error).message ?? 'Download failed')
+    }
+  }
+
+  const handleRate = async (id: string, rating: number) => {
+    setError('')
+    try {
+      await rateResource(id, rating)
+      trackLocalEvent('resource.rate', { id })
+      setRatingFor(id)
+      await load()
+    } catch (err) {
+      setError((err as Error).message ?? 'Rating failed')
+    }
+  }
+
+  const handleModerate = async (id: string, state: 'approved' | 'quarantined' | 'removed') => {
+    setError('')
+    try {
+      await moderateResource(id, state)
+      trackLocalEvent('resource.moderate', { id, state })
+      await load()
+    } catch (err) {
+      setError((err as Error).message ?? 'Moderation failed')
+    }
+  }
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -3275,13 +3395,31 @@ function ResourcesScreen() {
       {notice && <div className="profile-alert-note">{notice}</div>}
       <div className="card-group">
         {loading && <div className="card-row"><span className="card-row-key">Loading…</span></div>}
-        {!loading && items.length === 0 && (
+        {!loading && !error && items.length === 0 && (
           <div className="card-row"><span className="card-row-key">No papers yet for this filter.</span></div>
         )}
         {items.map((r) => (
           <div key={r.id} className="card-row" style={{ alignItems: 'flex-start', flexDirection: 'column', gap: 4 }}>
             <span className="card-row-key">{r.canonical_filename}</span>
-            <span className="card-row-val">{r.year} · unit {r.unit} · {r.subject} · {r.moderation_state}</span>
+            <span className="card-row-val">{r.year} · unit {r.unit} · {r.subject} · {r.moderation_state} · ↓{r.access_count}</span>
+            <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap', fontSize: 12 }}>
+              <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void handleDownload(r.id, r.canonical_filename) }}>
+                Download
+              </button>
+              {[1, 2, 3, 4, 5].map((n) => (
+                <button key={n} type="button" className="btn-list-item secondary" style={{ padding: '4px 8px' }} aria-label={`Rate ${n}`} onClick={() => { void handleRate(r.id, n) }}>
+                  {n}
+                </button>
+              ))}
+              {isAdmin && (
+                <>
+                  <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void handleModerate(r.id, 'approved') }}>Approve</button>
+                  <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void handleModerate(r.id, 'quarantined') }}>Quarantine</button>
+                  <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void handleModerate(r.id, 'removed') }}>Remove</button>
+                </>
+              )}
+            </span>
+            {ratingFor === r.id && <span className="card-row-val">Rated — thanks.</span>}
           </div>
         ))}
       </div>
@@ -3318,6 +3456,248 @@ function ResourcesScreen() {
         </div>
       </div>
       <div className="profile-alert-note">Exact duplicates (SHA-256) are rejected automatically. Files are served through Arch, never via raw storage URLs.</div>
+      <div className="page-spacer" />
+    </>
+  )
+}
+
+function PortalScreen() {
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [captchaText, setCaptchaText] = useState('')
+  const [challenge, setChallenge] = useState<PortalCaptcha | null>(null)
+  const [connected, setConnected] = useState<boolean>(() => getPortalToken() !== null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [attendance, setAttendance] = useState<PortalAttendance | null>(null)
+  const [marks, setMarks] = useState<PortalMark[]>([])
+  const [subjectIds, setSubjectIds] = useState<string[]>([])
+  const [details, setDetails] = useState<Record<string, PortalMarkComponent[]>>({})
+  const [grades, setGrades] = useState<PortalGradeSummary | null>(null)
+  const [retrievedAt, setRetrievedAt] = useState('')
+
+  const fail = (err: unknown) => {
+    const msg = err instanceof Error ? err.message : 'Portal request failed'
+    setError(msg)
+    if (msg.includes('portal_session_expired')) {
+      setConnected(false)
+      clearPortalToken()
+    }
+  }
+
+  const handleStart = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!username.trim()) return
+    setBusy(true)
+    setError('')
+    try {
+      setChallenge(await startPortalSession(username.trim()))
+      setCaptchaText('')
+    } catch (err) {
+      fail(err)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!challenge || !password || !captchaText.trim()) return
+    setBusy(true)
+    setError('')
+    try {
+      await submitPortalSession(challenge.attemptId, username.trim(), password, captchaText.trim())
+      // Password served its single purpose — drop it from memory immediately.
+      setPassword('')
+      setChallenge(null)
+      setCaptchaText('')
+      setConnected(true)
+      await refreshAll()
+    } catch (err) {
+      fail(err)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const refreshAll = useCallback(async () => {
+    setBusy(true)
+    setError('')
+    try {
+      const [att, mk, gr] = await Promise.all([
+        fetchPortalReport(PORTAL_FORM.ATTENDANCE),
+        fetchPortalReport(PORTAL_FORM.MARKS),
+        fetchPortalReport(PORTAL_FORM.GRADES),
+      ])
+      setAttendance(parsePortalAttendance(att.html))
+      const parsedMarks = parsePortalMarks(mk.html)
+      setMarks(parsedMarks)
+      setSubjectIds(extractPortalSubjectIds(mk.html))
+      setGrades(parsePortalGrades(gr.html))
+      setRetrievedAt(att.retrievedAt)
+    } catch (err) {
+      fail(err)
+    } finally {
+      setBusy(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (connected) void refreshAll()
+  }, [connected, refreshAll])
+
+  const toggleDetails = async (code: string, idx: number) => {
+    if (details[code]) {
+      setDetails((prev) => {
+        const next = { ...prev }
+        delete next[code]
+        return next
+      })
+      return
+    }
+    const subjectId = subjectIds[idx]
+    if (!subjectId) {
+      setError('Drill-down unavailable for this row (page changed shape)')
+      return
+    }
+    try {
+      const res = await fetchPortalInner(subjectId)
+      setDetails((prev) => ({ ...prev, [code]: parsePortalMarkDetails(res.html) }))
+    } catch (err) {
+      fail(err)
+    }
+  }
+
+  const disconnect = () => {
+    clearPortalToken()
+    setConnected(false)
+    setAttendance(null)
+    setMarks([])
+    setGrades(null)
+  }
+
+  return (
+    <>
+      <DesktopPageHeader title="Portal" subtitle="Student Portal · live session" />
+      {!connected ? (
+        <form className="card-group" onSubmit={(e) => { void handleStart(e) }}>
+          <div className="section-header"><span className="section-title">Connect Student Portal</span></div>
+          {error && <div className="profile-alert-note">{error}</div>}
+          <div className="card-row">
+            <span className="card-row-key">NetID</span>
+            <input className="theme-select" value={username} maxLength={40} onChange={(e) => setUsername(e.target.value)} placeholder="NetID only" style={{ flex: 1 }} required />
+          </div>
+          <div className="btn-row">
+            <button type="submit" className="btn-list-item secondary" disabled={busy}>
+              {busy ? 'Contacting portal…' : 'Get CAPTCHA'}
+            </button>
+          </div>
+        </form>
+      ) : null}
+      {challenge && (
+        <form className="card-group" onSubmit={(e) => { void handleSubmit(e) }}>
+          <div className="card-row" style={{ justifyContent: 'center' }}>
+            <img src={`data:${challenge.mime};base64,${challenge.captchaPng}`} alt="Portal CAPTCHA — type the characters you see" style={{ borderRadius: 8 }} />
+          </div>
+          <div className="card-row">
+            <span className="card-row-key">Password</span>
+            <input className="theme-select" type="password" value={password} onChange={(e) => setPassword(e.target.value)} style={{ flex: 1 }} required autoComplete="current-password" />
+          </div>
+          <div className="card-row">
+            <span className="card-row-key">CAPTCHA</span>
+            <input className="theme-select" value={captchaText} maxLength={12} onChange={(e) => setCaptchaText(e.target.value)} placeholder="Characters above" style={{ flex: 1 }} required autoComplete="off" />
+          </div>
+          <div className="btn-row">
+            <button type="submit" className="btn-list-item secondary" disabled={busy}>
+              {busy ? 'Signing in…' : 'Sign in to portal'}
+            </button>
+          </div>
+        </form>
+      )}
+      {connected && (
+        <>
+          <div className="section-header">
+            <span className="section-title">Portal data</span>
+            <span className="card-row-val" style={{ fontSize: 11 }}>{retrievedAt ? `synced ${retrievedAt.slice(0, 19).replace('T', ' ')}` : ''}</span>
+          </div>
+          {error && <div className="profile-alert-note">{error}</div>}
+          <div className="btn-row">
+            <button type="button" className="btn-list-item secondary" disabled={busy} onClick={() => { void refreshAll() }}>
+              {busy ? 'Refreshing…' : 'Refresh portal data'}
+            </button>
+            <button type="button" className="btn-list-item secondary" onClick={disconnect}>
+              Disconnect portal
+            </button>
+          </div>
+          <div className="section-header"><span className="section-title">Attendance · Student Portal</span></div>
+          <div className="card-group">
+            {(!attendance || attendance.courses.length === 0) && (
+              <div className="card-row"><span className="card-row-key">No attendance rows returned</span></div>
+            )}
+            {(attendance?.courses ?? []).map((c) => (
+              <div key={c.code} className="card-row" style={{ alignItems: 'flex-start', flexDirection: 'column', gap: 4 }}>
+                <span className="card-row-key">{c.code} · {c.title}</span>
+                <span className="card-row-val">{c.attendedHours.raw}/{c.maxHours.raw} · {c.percent.raw}% · official portal value</span>
+              </div>
+            ))}
+          </div>
+          {(attendance?.months.length ?? 0) > 0 && (
+            <>
+              <div className="section-header"><span className="section-title">Monthly history</span></div>
+              <div className="card-group">
+                {(attendance?.months ?? []).map((m) => (
+                  <div key={m.monthYear} className="card-row">
+                    <span className="card-row-key">{m.monthYear}</span>
+                    <span className="card-row-val">present {m.present.raw} · absent {m.absent.raw}</span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+          <div className="section-header"><span className="section-title">Internal marks · Student Portal</span></div>
+          <div className="card-group">
+            {marks.length === 0 && (
+              <div className="card-row"><span className="card-row-key">No marks returned</span></div>
+            )}
+            {marks.map((m, idx) => (
+              <div key={m.code} className="card-row" style={{ alignItems: 'flex-start', flexDirection: 'column', gap: 4 }}>
+                <span className="card-row-key">{m.code} · {m.title}</span>
+                <span className="card-row-val">{m.scored.raw} / {m.max.raw} · official portal value</span>
+                <button
+                  type="button" className="btn-list-item secondary" style={{ padding: '4px 10px', fontSize: 12 }}
+                  onClick={() => { void toggleDetails(m.code, idx) }}
+                >
+                  {details[m.code] ? 'Hide tests' : 'View tests'}
+                </button>
+                {(details[m.code] ?? []).map((d, di) => (
+                  <span key={di} className="card-row-val" style={{ fontSize: 12 }}>
+                    {d.enteredOn} · {d.component} · {d.scored.raw} / {d.max.raw}
+                  </span>
+                ))}
+              </div>
+            ))}
+          </div>
+          <div className="section-header"><span className="section-title">Grade history · Student Portal</span></div>
+          <div className="card-group">
+            {(grades?.grades.length ?? 0) === 0 && (
+              <div className="card-row"><span className="card-row-key">No grade rows returned</span></div>
+            )}
+            {(grades?.grades ?? []).map((g, gi) => (
+              <div key={`${g.code}-${gi}`} className="card-row">
+                <span className="card-row-key">{g.code} · {g.monthYear}</span>
+                <span className="card-row-val">{g.grade} · {g.credit.raw} cr</span>
+              </div>
+            ))}
+            {grades && (
+              <div className="card-row">
+                <span className="card-row-key">Credits</span>
+                <span className="card-row-val">registered {grades.creditsRegistered.raw} · earned {grades.creditsEarned.raw} · required {grades.creditsRequired.raw}</span>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+      <div className="profile-alert-note">Portal values are official source data. Sessions are independent from Academia; expiry always asks for a fresh CAPTCHA.</div>
       <div className="page-spacer" />
     </>
   )
@@ -4113,6 +4493,11 @@ export default function App() {
     }
   }, [])
 
+  // First-party screen-view analytics (one lightweight call per navigation).
+  useEffect(() => {
+    if (loggedIn) trackLocalEvent('screen.view', { screen })
+  }, [loggedIn, screen])
+
   const syncAttendanceState = useCallback(async (opts?: { forceDayOrderFetch?: boolean; notifyOnChange?: boolean }) => {
     const nowTs = Date.now()
     const shouldFetchDayOrder =
@@ -4352,6 +4737,7 @@ export default function App() {
     { key: 'mess' as const, title: 'Mess', icon: UtensilsCrossed },
     { key: 'community' as const, title: 'Community', icon: Users },
     { key: 'resources' as const, title: 'Papers', icon: BookOpen },
+    { key: 'portal' as const, title: 'Portal', icon: Globe },
     { key: 'profile' as const, title: 'Profile', icon: User, badgeCount: notificationCount },
   ]
 
@@ -4541,8 +4927,9 @@ export default function App() {
         )}
         {screen === "marks" && <MarksScreen attendance={attendance} marks={marks} />}
         {screen === "mess" && <MessScreen />}
-        {screen === "community" && <CommunityScreen />}
-        {screen === "resources" && <ResourcesScreen />}
+        {screen === "community" && <CommunityScreen isAdmin={showAdminMetrics} />}
+        {screen === "resources" && <ResourcesScreen isAdmin={showAdminMetrics} />}
+        {screen === "portal" && <PortalScreen />}
         {screen === "profile" && (
           <ProfileScreen
             student={student}
