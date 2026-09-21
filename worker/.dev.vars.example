@@ -1,0 +1,3 @@
+# Worker local dev vars (wrangler dev --config worker/wrangler.toml).
+# Copy to worker/.dev.vars (gitignored via .wrangler/ + *.local) and fill locally.
+# ADMIN_METRICS_TOKEN=

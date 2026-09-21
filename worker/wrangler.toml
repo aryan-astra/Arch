@@ -1,0 +1,14 @@
+# Arch API worker — local-first Cloudflare backend (no production resources).
+name = "arch-api"
+main = "src/index.ts"
+compatibility_date = "2026-09-01"
+workers_dev = true
+
+# Local dev: `npm run dev:worker` (uses in-memory sessions, no login needed).
+[dev]
+port = 8787
+
+# Production bindings are added ONLY at deploy time by the maintainer.
+# [[kv_namespaces]]
+# binding = "SESSIONS"
+# id = "<kv-namespace-id>"
