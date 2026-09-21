@@ -5,6 +5,11 @@
 // Cookie handling is manual (no cookiejar in Workers): `Jar` accumulates
 // name=value pairs from Set-Cookie headers and replays them.
 //
+// Live note (Sep 2026): scripted locate/lookup calls now get generic Zoho
+// 400 pages while the real browser flow works — likely TLS/bot mitigation.
+// If production logins start failing at csrf/user-id extraction, suspect
+// this before anything else; the flow below is otherwise unchanged.
+//
 // `fetchImpl` injection keeps this unit-testable with mocked upstream
 // fixtures (never real credentials in tests).
 

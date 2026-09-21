@@ -1,15 +1,15 @@
 // Student Portal adapter — typed skeleton, NOT a working integration.
 //
-// What is verified: the portal lives at sp.srmist.edu.in, is independent
-// from Academia auth, may require an image CAPTCHA, and (per prior HAR
-// investigation notes — no capture is present in this repo) exposes
-// server-rendered JSP tables for attendance/marks.
-//
-// What is NOT verified: exact endpoint paths, parameters, session-cookie
-// shape, CAPTCHA image format. The DOCUMENTED_ENDPOINTS below are reported
-// names only. `verified` stays false until a real capture confirms them, and
-// every data method refuses while unverified. Do not flip this flag without
-// a sanitized fixture proving the parser.
+// Live recon (Sep 2026, owner-authorized browser session):
+// - Login page: .../srmiststudentportal/students/loginManager/youLogin.jsp
+//   with NetID textbox + password box + image CAPTCHA (blob URL, refresh
+//   button) + Login button; posts to LoginServlet; failures raise an
+//   assertive "Invalid credentials" alert. The Academia password was rejected
+//   twice with fresh CAPTCHAs — portal credentials are INDEPENDENT.
+// - CAPTCHA is mandatory on every login attempt (new image per load).
+//   Product flow must stay user-assisted: show the image, user types text.
+// - Post-login pages (attendance/marks JSPs) remain UNOBSERVED — this adapter
+//   still refuses data calls until a real capture proves the parser.
 
 import type { SourceSystem } from '../../domain/types'
 import {

@@ -28,6 +28,9 @@ const IGNORE_DIRS = [
   'coverage',
   '.vscode',
   '.idea',
+  // Local browser-automation state (gitignored). Snapshots may contain the
+  // upstream sites' own public example strings; never real committed data.
+  '.playwright-mcp',
 ];
 
 // PII Patterns to detect
