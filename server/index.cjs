@@ -1538,7 +1538,39 @@ function initLocalLayer() {
   } catch (err) {
     console.error('[localapi] Failed to register local routes:', err.message)
   }
+  try {
+    const { registerPortalRoutes } = require('./lib/portal.cjs')
+    registerPortalRoutes(app, { recordAuthEvent, clientIp })
+    console.log('[portal] Student Portal session routes registered (user-assisted CAPTCHA).')
+  } catch (err) {
+    console.error('[portal] Failed to register portal routes:', err.message)
+  }
 }
+
+// Dev-only session seeding for local browser E2E. Double-gated: refuses in
+// production AND without ARCH_ALLOW_DEV_AUTH=1. Never deploy reliance on this.
+function isDevAuthAllowed() {
+  return String(process.env.NODE_ENV || '').toLowerCase() !== 'production'
+    && process.env.ARCH_ALLOW_DEV_AUTH === '1'
+}
+
+app.post('/auth/dev/seed', async (req, res) => {
+  if (!isDevAuthAllowed()) {
+    return res.status(404).json({ error: 'Not found', reason: 'not_found' })
+  }
+  const token = require('crypto').randomBytes(32).toString('hex')
+  const now = Date.now()
+  await persistSession(token, {
+    cookieString: '',
+    email: 'dev-local@arch.test',
+    trusted: false,
+    createdAt: now,
+    lastSeenAt: now,
+    expiresAt: now + 2 * 24 * 60 * 60 * 1000,
+    dev: true,
+  })
+  res.json({ ok: true, sessionToken: token })
+});
 
 async function startServer() {
   try {
