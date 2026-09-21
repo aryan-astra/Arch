@@ -11,6 +11,7 @@ const cors = require('cors')
 const { randomBytes } = require('crypto')
 const https = require('https')
 const { createClient } = require('redis')
+const webpush = require('web-push')
 
 const app = express()
 app.use(express.json())
@@ -46,6 +47,7 @@ const SRM_HTTPS_AGENT = SRM_TLS_INSECURE
 let redisClient = null
 const authEvents = []
 const pushSubscriptions = new Map()
+const pushSubsByEmail = new Map()
 let lastLoginAttemptAt = null
 let lastLoginSuccessAt = null
 
@@ -160,7 +162,20 @@ function sessionKey(token) {
   return `${SESSION_KEY_PREFIX}${token}`
 }
 
-function pushSubscriptionKey(email) {
+function pushEndpointId(endpoint) {
+  return require('crypto').createHash('sha256').update(String(endpoint)).digest('hex')
+}
+
+function pushSubscriptionKey(endpointId) {
+  return `${PUSH_SUB_KEY_PREFIX}endpoint:${endpointId}`
+}
+
+function pushEmailIndexKey(email) {
+  return `${PUSH_SUB_KEY_PREFIX}by-email:${encodeURIComponent(normalizeIdentity(email))}`
+}
+
+// Legacy (beta) email-keyed record location. Read once for migration, then deleted on save.
+function legacyPushSubscriptionKey(email) {
   return `${PUSH_SUB_KEY_PREFIX}${encodeURIComponent(normalizeIdentity(email))}`
 }
 
@@ -180,46 +195,119 @@ function sanitizePushSubscription(input) {
   }
 }
 
-async function savePushSubscription(email, subscription) {
+async function savePushSubscription(email, subscription, deviceLabel) {
   const normalizedEmail = normalizeIdentity(email)
   if (!normalizedEmail) throw new Error('Invalid email for push subscription')
+  const id = pushEndpointId(subscription.endpoint)
   const record = {
+    id,
     email: normalizedEmail,
+    deviceLabel: typeof deviceLabel === 'string' ? deviceLabel.slice(0, 80) : '',
     subscription,
     updatedAt: Date.now(),
   }
   if (redisClient) {
-    await redisClient.set(pushSubscriptionKey(normalizedEmail), JSON.stringify(record))
-    return
+    await redisClient.set(pushSubscriptionKey(id), JSON.stringify(record))
+    await redisClient.sAdd(pushEmailIndexKey(normalizedEmail), id)
+    // Best-effort cleanup of the legacy single-subscription beta record.
+    await redisClient.del(legacyPushSubscriptionKey(normalizedEmail)).catch(() => {})
+    return record
   }
-  pushSubscriptions.set(normalizedEmail, record)
+  pushSubscriptions.set(id, record)
+  let set = pushSubsByEmail.get(normalizedEmail)
+  if (!set) {
+    set = new Set()
+    pushSubsByEmail.set(normalizedEmail, set)
+  }
+  set.add(id)
+  // Best-effort cleanup of the legacy beta record (was keyed by email).
+  if (pushSubscriptions.has(normalizedEmail) && normalizedEmail !== id) {
+    pushSubscriptions.delete(normalizedEmail)
+  }
+  return record
+}
+
+async function migrateLegacyPushRecord(email) {
+  const normalizedEmail = normalizeIdentity(email)
+  if (!normalizedEmail) return null
+  let legacy = null
+  if (redisClient) {
+    const raw = await redisClient.get(legacyPushSubscriptionKey(normalizedEmail))
+    if (raw) {
+      try {
+        legacy = JSON.parse(raw)
+      } catch {
+        await redisClient.del(legacyPushSubscriptionKey(normalizedEmail))
+        return null
+      }
+    }
+  } else if (pushSubscriptions.has(normalizedEmail)) {
+    legacy = pushSubscriptions.get(normalizedEmail)
+  }
+  if (!legacy || !legacy.subscription || !legacy.subscription.endpoint) return null
+  return savePushSubscription(normalizedEmail, legacy.subscription, 'migrated-beta')
+}
+
+async function listPushSubscriptions(email) {
+  const normalizedEmail = normalizeIdentity(email)
+  if (!normalizedEmail) return []
+  if (redisClient) {
+    const ids = await redisClient.sMembers(pushEmailIndexKey(normalizedEmail))
+    if (!ids || ids.length === 0) {
+      const migrated = await migrateLegacyPushRecord(normalizedEmail)
+      return migrated ? [migrated] : []
+    }
+    const out = []
+    for (const id of ids) {
+      const raw = await redisClient.get(pushSubscriptionKey(id))
+      if (!raw) {
+        await redisClient.sRem(pushEmailIndexKey(normalizedEmail), id)
+        continue
+      }
+      try {
+        out.push(JSON.parse(raw))
+      } catch {
+        await redisClient.del(pushSubscriptionKey(id))
+        await redisClient.sRem(pushEmailIndexKey(normalizedEmail), id)
+      }
+    }
+    return out
+  }
+  const ids = pushSubsByEmail.get(normalizedEmail)
+  if (!ids || ids.size === 0) {
+    const migrated = await migrateLegacyPushRecord(normalizedEmail)
+    return migrated ? [migrated] : []
+  }
+  const out = []
+  for (const id of ids) {
+    const record = pushSubscriptions.get(id)
+    if (record) out.push(record)
+  }
+  return out
 }
 
 async function readPushSubscription(email) {
-  const normalizedEmail = normalizeIdentity(email)
-  if (!normalizedEmail) return null
-  if (redisClient) {
-    const raw = await redisClient.get(pushSubscriptionKey(normalizedEmail))
-    if (!raw) return null
-    try {
-      const parsed = JSON.parse(raw)
-      return parsed && typeof parsed === 'object' ? parsed : null
-    } catch {
-      await redisClient.del(pushSubscriptionKey(normalizedEmail))
-      return null
-    }
-  }
-  return pushSubscriptions.get(normalizedEmail) || null
+  const list = await listPushSubscriptions(email)
+  return list.length > 0 ? list[0] : null
 }
 
-async function deletePushSubscription(email) {
+async function deletePushSubscription(email, endpoint) {
   const normalizedEmail = normalizeIdentity(email)
-  if (!normalizedEmail) return
-  if (redisClient) {
-    await redisClient.del(pushSubscriptionKey(normalizedEmail))
-    return
+  if (!normalizedEmail) return 0
+  const subs = await listPushSubscriptions(email)
+  const targets = endpoint ? subs.filter((s) => s.subscription?.endpoint === endpoint) : subs
+  let removed = 0
+  for (const record of targets) {
+    if (redisClient) {
+      await redisClient.del(pushSubscriptionKey(record.id))
+      await redisClient.sRem(pushEmailIndexKey(normalizedEmail), record.id)
+    } else {
+      pushSubscriptions.delete(record.id)
+      pushSubsByEmail.get(normalizedEmail)?.delete(record.id)
+    }
+    removed += 1
   }
-  pushSubscriptions.delete(normalizedEmail)
+  return removed
 }
 
 async function pushSubscriptionCount() {
@@ -228,7 +316,7 @@ async function pushSubscriptionCount() {
     let count = 0
     do {
       const result = await redisClient.scan(cursor, {
-        MATCH: `${PUSH_SUB_KEY_PREFIX}*`,
+        MATCH: `${PUSH_SUB_KEY_PREFIX}endpoint:*`,
         COUNT: 250,
       })
       const nextCursor = Array.isArray(result) ? result[0] : result.cursor
@@ -241,8 +329,116 @@ async function pushSubscriptionCount() {
   return pushSubscriptions.size
 }
 
-async function initRedisStore() {
-  if (!REDIS_URL) {
+// --- Push delivery + notification ledger ----------------------------------
+// web-push is configured lazily: without all three WEB_PUSH_* vars every
+// send path reports push_not_configured instead of throwing.
+let webpushConfigured = false
+
+function ensureWebpush() {
+  if (webpushConfigured) return true
+  if (!WEB_PUSH_PUBLIC_KEY || !WEB_PUSH_PRIVATE_KEY || !WEB_PUSH_SUBJECT) return false
+  try {
+    webpush.setVapidDetails(WEB_PUSH_SUBJECT, WEB_PUSH_PUBLIC_KEY, WEB_PUSH_PRIVATE_KEY)
+    webpushConfigured = true
+    return true
+  } catch (err) {
+    console.warn('[push] Invalid VAPID configuration:', err.message)
+    return false
+  }
+}
+
+const NOTIF_RING_LIMIT = 200
+const notifEvents = []
+
+function logNotifEvent(email, kind, state, detail) {
+  const event = {
+    ts: new Date().toISOString(),
+    email: normalizeIdentity(email || ''),
+    kind: String(kind || 'generic'),
+    state,
+    detail: typeof detail === 'string' ? detail.slice(0, 300) : undefined,
+  }
+  notifEvents.push(event)
+  if (notifEvents.length > NOTIF_RING_LIMIT) {
+    notifEvents.splice(0, notifEvents.length - NOTIF_RING_LIMIT)
+  }
+  // Mirror into sqlite when available (best-effort, never blocks delivery).
+  try {
+    const db = getLocalDb()
+    if (db) {
+      db.prepare(
+        'INSERT INTO notification_events (id, account_email, endpoint, kind, state, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ).run(
+        require('crypto').randomBytes(16).toString('hex'),
+        event.email, null, event.kind, state,
+        JSON.stringify({ detail: event.detail || '' }), event.ts,
+      )
+    }
+  } catch { /* ledger is best-effort */ }
+  return event
+}
+
+async function sendPushToRecord(record, title, body, tag) {
+  if (!ensureWebpush()) {
+    logNotifEvent(record.email, 'push', 'failed', 'push_not_configured')
+    return { ok: false, reason: 'push_not_configured' }
+  }
+  const payload = JSON.stringify({
+    title, body, tag: tag || 'arch',
+    icon: '/pwa-192.png', badge: '/pwa-192.png',
+    ts: Date.now(),
+  })
+  try {
+    await webpush.sendNotification(record.subscription, payload)
+    logNotifEvent(record.email, 'push', 'sent', tag || '')
+    return { ok: true }
+  } catch (err) {
+    const status = err && err.statusCode
+    logNotifEvent(record.email, 'push', 'failed', `status=${status || '?'} ${String(err.message || err).slice(0, 120)}`)
+    // 404/410 = subscription expired on the push service; drop it so dead
+    // devices stop consuming quota and skewing counts.
+    if (status === 404 || status === 410) {
+      try {
+        await deletePushSubscription(record.email, record.subscription?.endpoint)
+      } catch { /* ignore */ }
+      return { ok: false, reason: 'subscription_expired', pruned: true }
+    }
+    return { ok: false, reason: 'send_failed' }
+  }
+}
+
+// --- Proxy short-TTL response cache ----------------------------------------
+// Poll-heavy upstream pages are re-fetched at most once per PROXY_CACHE_TTL
+// per session+URL. Textual 200s under 1MB only; binaries never cached.
+// Responses carry X-Arch-Cache: HIT/MISS so staleness is always visible.
+const PROXY_CACHE_TTL_MS = 20 * 1000
+const PROXY_CACHE_MAX = 200
+const proxyCache = new Map()
+
+function proxyCacheKey(token, url) {
+  return `${token}:${url}`
+}
+
+function proxyCacheGet(token, url) {
+  const entry = proxyCache.get(proxyCacheKey(token, url))
+  if (!entry) return null
+  if (Date.now() - entry.ts > PROXY_CACHE_TTL_MS) {
+    proxyCache.delete(proxyCacheKey(token, url))
+    return null
+  }
+  return entry
+}
+
+function proxyCacheSet(token, url, status, contentType, body) {
+  if (!Buffer.isBuffer(body) || body.length > 1024 * 1024) return
+  if (proxyCache.size >= PROXY_CACHE_MAX) {
+    const oldest = proxyCache.keys().next()
+    if (!oldest.done) proxyCache.delete(oldest.value)
+  }
+  proxyCache.set(proxyCacheKey(token, url), { ts: Date.now(), status, contentType, body })
+}
+
+async function initRedisStore() {  if (!REDIS_URL) {
     console.warn('[session-store] REDIS_URL not set. Using in-memory session store.')
     return
   }
@@ -1043,11 +1239,12 @@ app.post('/auth/push/subscription', async (req, res) => {
   if (!normalizedSubscription) {
     return res.status(400).json({ error: 'Invalid push subscription payload', reason: 'invalid_push_subscription' })
   }
-  await savePushSubscription(session.email, normalizedSubscription)
-  res.json({ ok: true, subscriptionStored: true })
+  const deviceLabel = typeof req.body?.deviceLabel === 'string' ? req.body.deviceLabel : ''
+  const record = await savePushSubscription(session.email, normalizedSubscription, deviceLabel)
+  res.json({ ok: true, subscriptionStored: true, endpointId: record.id })
 })
 
-// DELETE /auth/push/subscription — remove saved PushSubscription for current user
+// DELETE /auth/push/subscription — remove one device (endpoint) or all devices
 app.delete('/auth/push/subscription', async (req, res) => {
   const token = req.headers['x-session-token']
   const session = await getActiveSession(token)
@@ -1060,8 +1257,55 @@ app.delete('/auth/push/subscription', async (req, res) => {
     return res.status(401).json({ error: 'Not authenticated', reason: 'session_missing' })
   }
   await touchSession(token, session)
-  await deletePushSubscription(session.email)
-  res.json({ ok: true, subscriptionStored: false })
+  const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint :
+    typeof req.query?.endpoint === 'string' ? req.query.endpoint : undefined
+  const removed = await deletePushSubscription(session.email, endpoint)
+  const remaining = await listPushSubscriptions(session.email)
+  res.json({ ok: true, removed, subscriptionStored: remaining.length > 0 })
+})
+
+// GET /auth/push/subscriptions — list this account's devices (never keys)
+app.get('/auth/push/subscriptions', async (req, res) => {
+  const token = req.headers['x-session-token']
+  const session = await getActiveSession(token)
+  if (!session) {
+    return res.status(401).json({ error: 'Not authenticated', reason: 'session_missing' })
+  }
+  await touchSession(token, session)
+  const subs = await listPushSubscriptions(session.email)
+  res.json({
+    ok: true,
+    devices: subs.map((s) => ({
+      endpointId: s.id,
+      endpointHost: (() => { try { return new URL(s.subscription.endpoint).host } catch { return '' } })(),
+      deviceLabel: s.deviceLabel || '',
+      updatedAt: s.updatedAt,
+    })),
+  })
+})
+
+// POST /auth/push/test — send a test notification to own device(s)
+app.post('/auth/push/test', async (req, res) => {
+  const token = req.headers['x-session-token']
+  const session = await getActiveSession(token)
+  if (!session) {
+    return res.status(401).json({ error: 'Not authenticated', reason: 'session_missing' })
+  }
+  await touchSession(token, session)
+  if (!ensureWebpush()) {
+    return res.status(503).json({ error: 'Push not configured on server', reason: 'push_not_configured' })
+  }
+  const subs = await listPushSubscriptions(session.email)
+  if (subs.length === 0) {
+    return res.status(404).json({ error: 'No push subscription for this account', reason: 'no_subscription' })
+  }
+  const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint : undefined
+  const targets = endpoint ? subs.filter((s) => s.subscription?.endpoint === endpoint) : subs
+  const results = []
+  for (const record of targets) {
+    results.push({ endpointId: record.id, ...(await sendPushToRecord(record, 'Arch', 'Push delivery works on this device.', 'arch-push-test')) })
+  }
+  res.json({ ok: true, results })
 })
 
 // GET /proxy/* — proxy authenticated requests
@@ -1080,6 +1324,17 @@ app.use('/proxy', async (req, res) => {
   await touchSession(token, session)
 
   const path = req.path
+  const cacheable = req.method === 'GET'
+  if (cacheable) {
+    const hit = proxyCacheGet(token, req.url)
+    if (hit) {
+      res.status(hit.status)
+      res.set('Content-Type', hit.contentType)
+      res.set('Cache-Control', 'private, no-store')
+      res.set('X-Arch-Cache', 'HIT')
+      return res.send(hit.body)
+    }
+  }
   const target = `${BASE}/srm_university/academia-academic-services${path}`
   console.log(`[proxy] ${session.email} → ${path}`)
 
@@ -1127,6 +1382,10 @@ app.use('/proxy', async (req, res) => {
     res.status(resp.status)
     res.set('Content-Type', ct)
     res.set('Cache-Control', 'private, no-store')
+    if (cacheable && resp.status === 200 && isTextual) {
+      proxyCacheSet(token, req.url, resp.status, ct, Buffer.isBuffer(resp.data) ? resp.data : Buffer.from(resp.data || ''))
+      res.set('X-Arch-Cache', 'MISS')
+    }
     res.send(resp.data)
   } catch (err) {
     console.error('[proxy] error:', err.message)
@@ -1227,6 +1486,60 @@ function sweepExpiredInMemorySessions() {
 }
 
 const PORT = Number(process.env.PORT || 3001)
+
+// --- Local-first layer (sqlite + archive + local API routes) ----------------
+let localDb = null
+let archiveProvider = null
+
+function getLocalDb() {
+  return localDb
+}
+
+function getArchive() {
+  return archiveProvider
+}
+
+function getNotifEvents() {
+  return notifEvents
+}
+
+function initLocalLayer() {
+  try {
+    const { openDb } = require('./lib/localdb.cjs')
+    const dbPath = process.env.ARCH_DB_PATH || 'data/arch.local.db'
+    localDb = openDb(dbPath)
+    console.log(`[localdb] SQLite store ready at ${dbPath}`)
+  } catch (err) {
+    console.warn('[localdb] Unavailable, local API routes will 503:', err.message)
+    localDb = null
+  }
+  try {
+    const { LocalArchiveProvider } = require('./lib/archive.cjs')
+    archiveProvider = new LocalArchiveProvider('data/archive')
+    console.log('[archive] Local archive provider ready at data/archive')
+  } catch (err) {
+    console.warn('[archive] Unavailable:', err.message)
+    archiveProvider = null
+  }
+  try {
+    const { registerLocalRoutes } = require('./lib/localRoutes.cjs')
+    registerLocalRoutes(app, {
+      getActiveSession,
+      touchSession,
+      isAdminSessionUser,
+      normalizeIdentity,
+      recordAuthEvent,
+      clientIp,
+      getLocalDb,
+      getArchive,
+      getNotifEvents,
+    })
+    console.log('[localapi] Community/resources/analytics routes registered.')
+  } catch (err) {
+    console.error('[localapi] Failed to register local routes:', err.message)
+  }
+}
+
 async function startServer() {
   try {
     await initRedisStore()
@@ -1237,6 +1550,7 @@ async function startServer() {
   if (!ADMIN_METRICS_TOKEN) {
     console.warn('[admin] ADMIN_METRICS_TOKEN not configured. /auth/admin/metrics will reject all requests.')
   }
+  initLocalLayer()
   setInterval(sweepExpiredInMemorySessions, 60 * 1000)
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Academia auth server running on http://0.0.0.0:${PORT}`)
