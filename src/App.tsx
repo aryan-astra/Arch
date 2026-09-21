@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Home, BarChart2, Clock3, CalendarDays, TrendingUp, User, UtensilsCrossed, Check } from "lucide-react"
+import { Home, BarChart2, Clock3, CalendarDays, TrendingUp, User, UtensilsCrossed, Check, Users, BookOpen } from "lucide-react"
 import { CartesianGrid, Area, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import {
   classesSafeToMiss, classesNeededToReach,
@@ -7,8 +7,8 @@ import {
 import type { AttendanceCourse, InternalMark, StudentInfo } from "./data/real-data"
 import { DAY_KEYS, DAY_LONG_LABEL, DAY_SHORT_LABEL, MEAL_LABEL, MEAL_WINDOW_TEXT, getActiveMeal, getDayKeyFromDate, getDayTypeFromDate, getMenuForDay, isNonVegItem } from "./data/mess-schedule"
 import type { MessDayKey, MessMealKey } from "./data/mess-schedule"
-import { BATCH2_TIMETABLE, getTodayClasses, fetchAttendance, fetchCurrentDayOrder, fetchProfilePatch, fetchTimetableProfileAndCredits, fetchAcademicCalendarEvents, fetchNotificationCount, fetchPushDesignStatus, fetchPushPublicKey, savePushSubscription, fetchAdminSelfMetrics, fetchStudentPhotoUrl, loginUser, logoutUser, getSessionToken, tryAutoRelogin } from "./lib/api"
-import type { AcademicCalendarEvent, AdminSelfMetrics } from "./lib/api"
+import { BATCH2_TIMETABLE, getTodayClasses, fetchAttendance, fetchCurrentDayOrder, fetchProfilePatch, fetchTimetableProfileAndCredits, fetchAcademicCalendarEvents, fetchNotificationCount, fetchPushDesignStatus, fetchPushPublicKey, savePushSubscription, fetchAdminSelfMetrics, fetchStudentPhotoUrl, loginUser, logoutUser, getSessionToken, tryAutoRelogin, listCommunitySubmissions, submitCommunityEntry, voteCommunitySubmission, listResources, checkResourceDuplicate, sendTestPush, fetchMyReputation, fetchAdminOverview } from "./lib/api"
+import type { AcademicCalendarEvent, AdminSelfMetrics, CommunitySubmission, ArchResource, AdminOverview } from "./lib/api"
 import * as sessionStorageLib from "./lib/storage"
 import { persistCredentials, clearCredentials, isAutoReloginOptedIn, setAutoReloginOptIn, hasStoredCredentials } from "./lib/credentials"
 import { ExpandableNav } from "./components/expandable-tabs"
@@ -50,7 +50,7 @@ const EMPTY_STUDENT: StudentInfo = {
 }
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
-type Screen = "home" | "attendance" | "schedule" | "calendar" | "marks" | "mess" | "profile" | "cooking"
+type Screen = "home" | "attendance" | "schedule" | "calendar" | "marks" | "mess" | "profile" | "cooking" | "community" | "resources"
 type LoginStep = "email" | "password"
 const THEME_OPTIONS = [
   { key: "dark", label: "Midnight" },
@@ -147,9 +147,9 @@ const CURRENT_RUNTIME_BUILD = 'marks-hotfix-2026-03-29-01'
 const SPECIAL_FRUIT_SURPRISES = ['✨', '🍉', '🍍', '🥭', '🍓'] as const
 const QUICK_DOCK_STORAGE_KEY = 'arch.quickDockTabs.v1'
 const FLOATING_LAYOUT_STORAGE_KEY = 'arch.floatingDockLayout.v1'
-const FLOATING_TAB_ORDER: Screen[] = ['home', 'attendance', 'schedule', 'calendar', 'marks', 'mess', 'profile']
+const FLOATING_TAB_ORDER: Screen[] = ['home', 'attendance', 'schedule', 'calendar', 'marks', 'mess', 'community', 'resources', 'profile']
 const FLOATING_DOCK_DEFAULT_ORDER: Screen[] = ['home', 'attendance', 'schedule', 'calendar', 'marks', 'profile']
-const FLOATING_TAB_KEYS = new Set<Screen>(['home', 'attendance', 'schedule', 'calendar', 'marks', 'mess', 'profile'])
+const FLOATING_TAB_KEYS = new Set<Screen>(['home', 'attendance', 'schedule', 'calendar', 'marks', 'mess', 'community', 'resources', 'profile'])
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>
   readonly userChoice: Promise<{ outcome: "accepted" | "dismissed" }>
@@ -160,7 +160,7 @@ function normalizeFloatingDockLayout(source: unknown): Screen[] {
   const seen = new Set<Screen>()
   const out: Screen[] = []
   for (const item of source) {
-    if ((item === 'home' || item === 'attendance' || item === 'schedule' || item === 'calendar' || item === 'marks' || item === 'mess' || item === 'profile') && !seen.has(item)) {
+    if ((item === 'home' || item === 'attendance' || item === 'schedule' || item === 'calendar' || item === 'marks' || item === 'mess' || item === 'community' || item === 'resources' || item === 'profile') && !seen.has(item)) {
       seen.add(item)
       out.push(item)
     }
@@ -2629,6 +2629,10 @@ function ProfileScreen({
   adminMetrics,
   adminMetricsLoading,
   adminMetricsError,
+  reputation,
+  onTestPush,
+  pushTestState,
+  adminOverview,
 }: {
   student: StudentInfo
   photoUrl: string | null
@@ -2642,6 +2646,10 @@ function ProfileScreen({
   adminMetrics: AdminSelfMetrics | null
   adminMetricsLoading: boolean
   adminMetricsError: string
+  reputation: { score: number | null; confidence: number; evidence: number } | null
+  onTestPush: () => void
+  pushTestState: string
+  adminOverview: AdminOverview | null
 }) {
   return (
     <>
@@ -2762,6 +2770,33 @@ function ProfileScreen({
       </div>
 
       <div className="section-header">
+        <span className="section-title">Device Push Test</span>
+      </div>
+      <div className="btn-row">
+        <button className="btn-list-item secondary" onClick={onTestPush}>
+          <Icons.Bell />
+          Send test notification
+        </button>
+      </div>
+      {pushTestState && <div className="profile-alert-note">{pushTestState}</div>}
+
+      <div className="section-header">
+        <span className="section-title">Contributor Trust</span>
+      </div>
+      <div className="card-group">
+        <div className="card-row">
+          <span className="card-row-key">Reputation</span>
+          <span className="card-row-val">
+            {reputation === null
+              ? 'Loading…'
+              : reputation.score === null
+                ? 'Unproven — contribute to build trust'
+                : `${reputation.score.toFixed(3)} · evidence ${reputation.evidence}`}
+          </span>
+        </div>
+      </div>
+
+      <div className="section-header">
         <span className="section-title">Updates</span>
       </div>
       <div className="btn-row">
@@ -2796,6 +2831,18 @@ function ProfileScreen({
             <div className="card-row">
               <span className="card-row-key">Session store</span>
               <span className="card-row-val">{adminMetricsLoading ? 'Loading…' : (adminMetrics?.store ?? 'unknown')}</span>
+            </div>
+            <div className="card-row">
+              <span className="card-row-key">Community pending</span>
+              <span className="card-row-val">{adminOverview ? `${adminOverview.communityPending} · ${adminOverview.communityContested} contested` : '—'}</span>
+            </div>
+            <div className="card-row">
+              <span className="card-row-key">Resources</span>
+              <span className="card-row-val">{adminOverview ? `${adminOverview.resourcesTotal} · ${adminOverview.resourcesPending} pending` : '—'}</span>
+            </div>
+            <div className="card-row">
+              <span className="card-row-key">Analytics today</span>
+              <span className="card-row-val">{adminOverview ? `${adminOverview.analyticsToday}` : '—'}</span>
             </div>
           </div>
           <div className="profile-alert-note">
@@ -3001,6 +3048,276 @@ function MessScreen() {
       </div>
 
       <div className="mess-note">Hostel menu can change based on kitchen operations and stock availability.</div>
+      <div className="page-spacer" />
+    </>
+  )
+}
+
+const COMMUNITY_KINDS = ['room', 'classroom', 'cabin', 'location', 'tech-park', 'test-date', 'event', 'timetable', 'resource-tip']
+
+// Community board: scoped student knowledge. Official SRM data is never
+// overridden here — everything renders as community-sourced with its state.
+function CommunityScreen() {
+  const [kind, setKind] = useState('')
+  const [items, setItems] = useState<CommunitySubmission[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [formKind, setFormKind] = useState('room')
+  const [formTitle, setFormTitle] = useState('')
+  const [formDetails, setFormDetails] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      setItems(await listCommunitySubmissions(kind || undefined))
+    } catch (err) {
+      setError((err as Error).message ?? 'Failed to load community board')
+    } finally {
+      setLoading(false)
+    }
+  }, [kind])
+
+  useEffect(() => { void load() }, [load])
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!formTitle.trim()) return
+    setSubmitting(true)
+    try {
+      await submitCommunityEntry(formKind, {}, { title: formTitle.trim(), details: formDetails.trim() })
+      setFormTitle('')
+      setFormDetails('')
+      await load()
+    } catch (err) {
+      setError((err as Error).message ?? 'Submit failed')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleVote = async (id: string, value: 1 | -1) => {
+    try {
+      await voteCommunitySubmission(id, value)
+      await load()
+    } catch (err) {
+      setError((err as Error).message ?? 'Vote failed')
+    }
+  }
+
+  return (
+    <>
+      <DesktopPageHeader title="Community" subtitle="Student-shared campus knowledge" />
+      <div className="section-header">
+        <span className="section-title">Board</span>
+        <select
+          className="theme-select"
+          aria-label="Filter by kind"
+          value={kind}
+          onChange={(e) => setKind(e.target.value)}
+          style={{ maxWidth: 150 }}
+        >
+          <option value="">All kinds</option>
+          {COMMUNITY_KINDS.map((k) => (
+            <option key={k} value={k}>{k}</option>
+          ))}
+        </select>
+      </div>
+      {error && <div className="profile-alert-note">{error}</div>}
+      <div className="card-group">
+        {loading && <div className="card-row"><span className="card-row-key">Loading…</span></div>}
+        {!loading && items.length === 0 && (
+          <div className="card-row"><span className="card-row-key">Nothing here yet — be the first to share.</span></div>
+        )}
+        {items.map((item) => (
+          <div key={item.id} className="card-row" style={{ alignItems: 'flex-start', flexDirection: 'column', gap: 6 }}>
+            <span className="card-row-key">{String((item.payload as Record<string, unknown>).title ?? item.kind)}</span>
+            <span className="card-row-val" style={{ whiteSpace: 'normal' }}>
+              {String((item.payload as Record<string, unknown>).details ?? '')}
+            </span>
+            <span style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, opacity: 0.8 }}>
+              <span>{item.kind} · {item.state} · ★ {item.voteSum ?? 0}</span>
+              <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void handleVote(item.id, 1) }} aria-label="Mark useful">+1</button>
+              <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void handleVote(item.id, -1) }} aria-label="Mark not useful">−1</button>
+            </span>
+          </div>
+        ))}
+      </div>
+      <div className="section-header"><span className="section-title">Share knowledge</span></div>
+      <form className="card-group" onSubmit={(e) => { void handleSubmit(e) }}>
+        <div className="card-row">
+          <span className="card-row-key">Kind</span>
+          <select className="theme-select" value={formKind} onChange={(e) => setFormKind(e.target.value)} style={{ maxWidth: 160 }}>
+            {COMMUNITY_KINDS.map((k) => (
+              <option key={k} value={k}>{k}</option>
+            ))}
+          </select>
+        </div>
+        <div className="card-row">
+          <span className="card-row-key">Title</span>
+          <input
+            className="theme-select" value={formTitle} maxLength={120}
+            onChange={(e) => setFormTitle(e.target.value)} placeholder="e.g. TP2 room 304 projector"
+            style={{ flex: 1 }} required
+          />
+        </div>
+        <div className="card-row">
+          <span className="card-row-key">Details</span>
+          <input
+            className="theme-select" value={formDetails} maxLength={500}
+            onChange={(e) => setFormDetails(e.target.value)} placeholder="Optional details"
+            style={{ flex: 1 }}
+          />
+        </div>
+        <div className="btn-row">
+          <button type="submit" className="btn-list-item secondary" disabled={submitting}>
+            {submitting ? 'Sharing…' : 'Share with community'}
+          </button>
+        </div>
+      </form>
+      <div className="profile-alert-note">Community info never overrides official SRM data. Corrections create new records; nothing is silently edited.</div>
+      <div className="page-spacer" />
+    </>
+  )
+}
+
+// Question-paper library: metadata search, SHA-256 dedupe check, upload.
+function ResourcesScreen() {
+  const [subject, setSubject] = useState('')
+  const [items, setItems] = useState<ArchResource[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [uploading, setUploading] = useState(false)
+  const [metaYear, setMetaYear] = useState('2025')
+  const [metaUnit, setMetaUnit] = useState('1')
+  const [metaSubject, setMetaSubject] = useState('')
+  const [metaExam, setMetaExam] = useState('')
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      setItems(await listResources(subject.trim() ? { subject: subject.trim() } : undefined))
+    } catch (err) {
+      setError((err as Error).message ?? 'Failed to load resources')
+    } finally {
+      setLoading(false)
+    }
+  }, [subject])
+
+  useEffect(() => { void load() }, [load])
+
+  const handleFile = async (file: File) => {
+    setUploading(true)
+    setError('')
+    setNotice('')
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      if (bytes.length < 5 || String.fromCharCode(bytes[0] ?? 0, bytes[1] ?? 0, bytes[2] ?? 0, bytes[3] ?? 0, bytes[4] ?? 0) !== '%PDF-') {
+        throw new Error('Only PDF files are accepted')
+      }
+      const digest = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>)
+      const sha = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('')
+      const dupe = await checkResourceDuplicate(sha)
+      if (dupe.exists) {
+        setNotice(`Already in the library as ${dupe.resource?.canonical_filename ?? dupe.resource?.id}. No duplicate stored.`)
+        return
+      }
+      // Register metadata, then stream the bytes.
+      const created = await fetch('/api/resources', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Session-Token': getSessionToken() ?? '' },
+        body: JSON.stringify({
+          metadata: {
+            year: metaYear.trim() || 'unknown',
+            unit: metaUnit.trim() || 'unknown',
+            subject: metaSubject.trim() || file.name.replace(/\.pdf$/i, ''),
+            examType: metaExam.trim(),
+            canonicalFilename: file.name,
+          },
+        }),
+      })
+      if (!created.ok) throw new Error(`Metadata rejected: HTTP ${created.status}`)
+      const { id } = (await created.json()) as { id: string }
+      const put = await fetch(`/api/resources/${encodeURIComponent(id)}/content`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Session-Token': getSessionToken() ?? '' },
+        body: bytes as BodyInit,
+      })
+      if (put.status === 409) {
+        setNotice('Exact duplicate detected on upload — linked to the existing resource instead.')
+        return
+      }
+      if (!put.ok) throw new Error(`Upload failed: HTTP ${put.status}`)
+      setNotice('Uploaded. It will appear in the library once moderated.')
+      await load()
+    } catch (err) {
+      setError((err as Error).message ?? 'Upload failed')
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  return (
+    <>
+      <DesktopPageHeader title="Papers" subtitle="Question-paper library" />
+      <div className="section-header">
+        <span className="section-title">Library</span>
+        <input
+          className="theme-select" value={subject} maxLength={80}
+          onChange={(e) => setSubject(e.target.value)} placeholder="Filter by subject"
+          style={{ maxWidth: 170 }}
+        />
+      </div>
+      {error && <div className="profile-alert-note">{error}</div>}
+      {notice && <div className="profile-alert-note">{notice}</div>}
+      <div className="card-group">
+        {loading && <div className="card-row"><span className="card-row-key">Loading…</span></div>}
+        {!loading && items.length === 0 && (
+          <div className="card-row"><span className="card-row-key">No papers yet for this filter.</span></div>
+        )}
+        {items.map((r) => (
+          <div key={r.id} className="card-row" style={{ alignItems: 'flex-start', flexDirection: 'column', gap: 4 }}>
+            <span className="card-row-key">{r.canonical_filename}</span>
+            <span className="card-row-val">{r.year} · unit {r.unit} · {r.subject} · {r.moderation_state}</span>
+          </div>
+        ))}
+      </div>
+      <div className="section-header"><span className="section-title">Contribute a paper</span></div>
+      <div className="card-group">
+        <div className="card-row">
+          <span className="card-row-key">Year</span>
+          <input className="theme-select" value={metaYear} maxLength={9} onChange={(e) => setMetaYear(e.target.value)} style={{ maxWidth: 120 }} />
+        </div>
+        <div className="card-row">
+          <span className="card-row-key">Unit</span>
+          <input className="theme-select" value={metaUnit} maxLength={24} onChange={(e) => setMetaUnit(e.target.value)} style={{ maxWidth: 120 }} />
+        </div>
+        <div className="card-row">
+          <span className="card-row-key">Subject</span>
+          <input className="theme-select" value={metaSubject} maxLength={120} onChange={(e) => setMetaSubject(e.target.value)} placeholder="e.g. Operating Systems" style={{ flex: 1 }} />
+        </div>
+        <div className="card-row">
+          <span className="card-row-key">Exam</span>
+          <input className="theme-select" value={metaExam} maxLength={80} onChange={(e) => setMetaExam(e.target.value)} placeholder="e.g. Cycle Test 2" style={{ flex: 1 }} />
+        </div>
+        <div className="btn-row">
+          <label className="btn-list-item secondary" style={{ cursor: 'pointer' }}>
+            {uploading ? 'Uploading…' : 'Choose PDF to upload'}
+            <input
+              type="file" accept="application/pdf,.pdf" hidden disabled={uploading}
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) void handleFile(file)
+              }}
+            />
+          </label>
+        </div>
+      </div>
+      <div className="profile-alert-note">Exact duplicates (SHA-256) are rejected automatically. Files are served through Arch, never via raw storage URLs.</div>
       <div className="page-spacer" />
     </>
   )
@@ -3216,6 +3533,9 @@ export default function App() {
   const [adminMetrics, setAdminMetrics] = useState<AdminSelfMetrics | null>(null)
   const [adminMetricsLoading, setAdminMetricsLoading] = useState(false)
   const [adminMetricsError, setAdminMetricsError] = useState('')
+  const [reputation, setReputation] = useState<{ score: number | null; confidence: number; evidence: number } | null>(null)
+  const [pushTestState, setPushTestState] = useState('')
+  const [adminOverview, setAdminOverview] = useState<AdminOverview | null>(null)
   const [profilePhotoUrl, setProfilePhotoUrl] = useState<string | null>(() => {
     try { return window.localStorage.getItem('academia.profilePhotoUrl') } catch { return null }
   })
@@ -3735,8 +4055,7 @@ export default function App() {
       .then((metrics) => {
         if (disposed) return
         setAdminMetrics(metrics)
-      })
-      .catch((err) => {
+      })      .catch((err) => {
         if (disposed) return
         const msg = (err as Error).message ?? ''
         if (msg.includes('Session expired') || msg.includes('Not authenticated')) {
@@ -3754,6 +4073,45 @@ export default function App() {
       disposed = true
     }
   }, [loggedIn, showAdminMetrics, screen, resetUserSessionState, handleSessionExpired])
+
+  // Contributor reputation (local API) + admin overview, loaded with metrics.
+  useEffect(() => {
+    if (!loggedIn) {
+      setReputation(null)
+      setAdminOverview(null)
+      return
+    }
+    let disposed = false
+    fetchMyReputation()
+      .then((r) => { if (!disposed) setReputation(r) })
+      .catch(() => { if (!disposed) setReputation(null) })
+    if (showAdminMetrics && screen === 'profile') {
+      fetchAdminOverview()
+        .then((o) => { if (!disposed) setAdminOverview(o) })
+        .catch(() => { if (!disposed) setAdminOverview(null) })
+    }
+    return () => {
+      disposed = true
+    }
+  }, [loggedIn, showAdminMetrics, screen])
+
+  const handleTestPush = useCallback(async () => {
+    setPushTestState('Sending…')
+    try {
+      const result = await sendTestPush()
+      const delivered = result.results.filter((r) => r.ok).length
+      const pruned = result.results.filter((r) => r.reason === 'subscription_expired').length
+      setPushTestState(
+        delivered > 0
+          ? `Delivered to ${delivered} device${delivered === 1 ? '' : 's'}. Check your notifications.`
+          : pruned > 0
+            ? 'Subscription expired on the push service and was removed. Re-enable alerts.'
+            : 'Send failed — check server push configuration.',
+      )
+    } catch (err) {
+      setPushTestState((err as Error).message ?? 'Send failed')
+    }
+  }, [])
 
   const syncAttendanceState = useCallback(async (opts?: { forceDayOrderFetch?: boolean; notifyOnChange?: boolean }) => {
     const nowTs = Date.now()
@@ -3992,6 +4350,8 @@ export default function App() {
     { key: 'calendar' as const, title: 'Calendar', icon: CalendarDays },
     { key: 'marks' as const, title: 'Marks', icon: TrendingUp },
     { key: 'mess' as const, title: 'Mess', icon: UtensilsCrossed },
+    { key: 'community' as const, title: 'Community', icon: Users },
+    { key: 'resources' as const, title: 'Papers', icon: BookOpen },
     { key: 'profile' as const, title: 'Profile', icon: User, badgeCount: notificationCount },
   ]
 
@@ -4181,6 +4541,8 @@ export default function App() {
         )}
         {screen === "marks" && <MarksScreen attendance={attendance} marks={marks} />}
         {screen === "mess" && <MessScreen />}
+        {screen === "community" && <CommunityScreen />}
+        {screen === "resources" && <ResourcesScreen />}
         {screen === "profile" && (
           <ProfileScreen
             student={student}
@@ -4195,6 +4557,10 @@ export default function App() {
             adminMetrics={adminMetrics}
             adminMetricsLoading={adminMetricsLoading}
             adminMetricsError={adminMetricsError}
+            reputation={reputation}
+            onTestPush={() => { void handleTestPush() }}
+            pushTestState={pushTestState}
+            adminOverview={adminOverview}
           />
         )}
         {screen === "cooking" && (

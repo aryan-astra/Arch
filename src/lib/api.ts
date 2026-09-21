@@ -1351,3 +1351,146 @@ export async function validateSession(): Promise<{ valid: boolean; email?: strin
 }
 
 export { BATCH2_TIMETABLE, SLOT_TIMES }
+
+// ── Local Arch API (/api/*, community/resources/analytics) ─────────────────
+// Same X-Session-Token auth as /proxy. All payloads are canonical Arch shapes;
+// upstream endpoint names never leak through this layer.
+
+function authHeaders(extra?: Record<string, string>): Record<string, string> {
+  const token = getSessionToken()
+  if (!token) throw new Error('Not authenticated')
+  return { 'X-Session-Token': token, ...(extra ?? {}) }
+}
+
+async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(path, init)
+  await throwIfUnauthorized(resp)
+  if (!resp.ok) {
+    let detail = `Server error: HTTP ${resp.status}`
+    try {
+      const body = (await resp.clone().json()) as { error?: string }
+      if (body?.error) detail = body.error
+    } catch { /* keep default */ }
+    throw new Error(detail)
+  }
+  return (await resp.json()) as T
+}
+
+export interface CommunitySubmission {
+  id: string
+  account_email?: string
+  kind: string
+  scope: Record<string, unknown>
+  payload: Record<string, unknown>
+  state: string
+  created_at: string
+  corrections?: { id: string; payload: Record<string, unknown>; created_at: string }[]
+  correctionCount?: number
+  correctionsCount?: number
+  voteSum?: number
+  voteCount?: number
+}
+
+export async function listCommunitySubmissions(kind?: string): Promise<CommunitySubmission[]> {
+  const qs = kind ? `?kind=${encodeURIComponent(kind)}` : ''
+  const body = await apiFetch<{ submissions: CommunitySubmission[] }>(`/api/community/submissions${qs}`, {
+    headers: authHeaders({ Accept: 'application/json' }),
+  })
+  return body.submissions
+}
+
+export async function submitCommunityEntry(
+  kind: string,
+  scope: Record<string, unknown>,
+  payload: Record<string, unknown>,
+): Promise<{ id: string }> {
+  return apiFetch('/api/community/submissions', {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' }),
+    body: JSON.stringify({ kind, scope, payload }),
+  })
+}
+
+export async function voteCommunitySubmission(id: string, value: 1 | -1): Promise<void> {
+  await apiFetch(`/api/community/submissions/${encodeURIComponent(id)}/votes`, {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' }),
+    body: JSON.stringify({ value }),
+  })
+}
+
+export interface ArchResource {
+  id: string
+  sha256: string
+  year: string
+  unit: string
+  subject: string
+  course_code: string | null
+  exam_type: string | null
+  canonical_filename: string
+  storage: string
+  moderation_state: string
+  access_count: number
+  created_at: string
+}
+
+export async function listResources(filter?: { subject?: string; year?: string }): Promise<ArchResource[]> {
+  const params = new URLSearchParams()
+  if (filter?.subject) params.set('subject', filter.subject)
+  if (filter?.year) params.set('year', filter.year)
+  const qs = params.toString() ? `?${params}` : ''
+  const body = await apiFetch<{ resources: ArchResource[] }>(`/api/resources${qs}`, {
+    headers: authHeaders({ Accept: 'application/json' }),
+  })
+  return body.resources
+}
+
+export async function checkResourceDuplicate(sha256: string): Promise<{ exists: boolean; resource?: ArchResource }> {
+  return apiFetch('/api/resources/prepare', {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' }),
+    body: JSON.stringify({ sha256 }),
+  })
+}
+
+export async function sendTestPush(): Promise<{ results: { endpointId: string; ok: boolean; reason?: string }[] }> {
+  return apiFetch('/auth/push/test', {
+    method: 'POST',
+    headers: authHeaders({ Accept: 'application/json' }),
+  })
+}
+
+export async function fetchMyReputation(): Promise<{ score: number | null; confidence: number; evidence: number }> {
+  return apiFetch('/api/reputation/me', { headers: authHeaders({ Accept: 'application/json' }) })
+}
+
+export interface AdminOverview {
+  ok: boolean
+  communityPending: number
+  communityContested: number
+  resourcesPending: number
+  resourcesTotal: number
+  analyticsToday: number
+  notifRecent: { ts: string; email: string; kind: string; state: string }[]
+  serverTime: string
+}
+
+export async function fetchAdminOverview(): Promise<AdminOverview> {
+  return apiFetch('/api/admin/overview', { headers: authHeaders({ Accept: 'application/json' }) })
+}
+
+export function trackLocalEvent(name: string, payload?: Record<string, unknown>): void {
+  try {
+    const token = getSessionToken()
+    if (!token) return
+    const body = JSON.stringify({ events: [{ name, payload: payload ?? {} }] })
+    // keepalive fetch: survives navigation, no per-click request storms when
+    // callers batch via their own buffers (server caps batches at 50).
+    void fetch('/api/analytics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Session-Token': token },
+      body,
+      keepalive: true,
+    }).catch(() => {})
+  } catch { /* analytics never breaks the app */ }
+}
