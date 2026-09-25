@@ -119,6 +119,16 @@ function extractSlotTokens(slotRaw: string): string[] {
 // Parses the My_Attendance page HTML (data is embedded in a JS pageSanitizer.sanitize() string)
 // Exported for unit testing against sanitized fixtures (see src/lib/__fixtures__).
 export function parseAttendancePage(html: string): LiveAttendanceResult {
+  // A dead/expired Academia session serves the bare Zoho app shell (no data
+  // payload, no login form) with HTTP 200. That is a session failure, not an
+  // empty term and not a parser drift — surface it so the UI can route to
+  // sign-in instead of showing zeros.
+  if (
+    !html.includes('pageSanitizer.sanitize(') &&
+    /creatorapp\.zoho\.com|appmanifest\.json|zc_child|ZOHO\.CREATOR/i.test(html)
+  ) {
+    throw new SessionExpiredError('attendance_shell_without_payload')
+  }
   const innerHtml = extractInnerHtml(html)
   const parser = new DOMParser()
   const doc = parser.parseFromString(innerHtml, 'text/html')

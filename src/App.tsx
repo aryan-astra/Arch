@@ -1748,7 +1748,7 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
 }
 
 // ─── Home ──────────────────────────────────────────────────────────────────────
-function SourceStatusNotice({ state, message, hasData, updatedLabel, onRetry, refreshing, portalConnected = true, onOpenPortal }: {
+function SourceStatusNotice({ state, message, hasData, updatedLabel, onRetry, refreshing, portalConnected = true, onOpenPortal, onReconnect }: {
   state: SourceSyncState
   message: string
   hasData: boolean
@@ -1757,6 +1757,7 @@ function SourceStatusNotice({ state, message, hasData, updatedLabel, onRetry, re
   refreshing?: boolean
   portalConnected?: boolean
   onOpenPortal?: () => void
+  onReconnect?: () => void
 }) {
   if (isSourceFailure(state)) {
     if (hasData) {
@@ -1777,9 +1778,15 @@ function SourceStatusNotice({ state, message, hasData, updatedLabel, onRetry, re
         <div className="source-failure-kicker">Attendance unavailable</div>
         <div className="source-failure-msg">{message}</div>
         <div className="source-failure-actions">
-          <button type="button" className="source-retry-btn" onClick={onRetry} disabled={refreshing}>
-            {refreshing ? 'Retrying…' : 'Retry sync'}
-          </button>
+          {state === 'auth_failure' && onReconnect ? (
+            <button type="button" className="source-retry-btn source-portal-btn" onClick={onReconnect}>
+              Sign in again
+            </button>
+          ) : (
+            <button type="button" className="source-retry-btn" onClick={onRetry} disabled={refreshing}>
+              {refreshing ? 'Retrying…' : 'Retry sync'}
+            </button>
+          )}
           {!portalConnected && onOpenPortal && (
             <button type="button" className="source-retry-btn source-portal-btn" onClick={onOpenPortal}>
               Connect Student Portal
@@ -1808,7 +1815,7 @@ function SourceStatusNotice({ state, message, hasData, updatedLabel, onRetry, re
   return null
 }
 
-function HomeScreen({ student, fallbackName, attendance, timetableCourses, timetableByDay, refreshing, onRefresh, dayOrder, onDayOrderChange, lastUpdated, dataLoading, sourceState = 'idle', sourceMessage = '', portalConnected = true, onOpenPortal, onOpenCooking }: {
+function HomeScreen({ student, fallbackName, attendance, timetableCourses, timetableByDay, refreshing, onRefresh, dayOrder, onDayOrderChange, lastUpdated, dataLoading, sourceState = 'idle', sourceMessage = '', portalConnected = true, onOpenPortal, onReconnect, onOpenCooking }: {
   student: StudentInfo
   fallbackName: string
   attendance: AttendanceCourse[]
@@ -1824,6 +1831,7 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
   sourceMessage?: string
   portalConnected?: boolean
   onOpenPortal?: () => void
+  onReconnect?: () => void
   onOpenCooking: () => void
 }) {
   const overall = overallPct(attendance)
@@ -1911,6 +1919,7 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
           refreshing={refreshing}
           portalConnected={portalConnected}
           onOpenPortal={onOpenPortal}
+          onReconnect={onReconnect}
         />
       )}
 
@@ -2031,7 +2040,9 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
       {todayClasses.length === 0 && !dataLoading ? (
         <div className="empty-state" style={{ margin: "0 16px" }}>
           <div className="empty-icon"><Icons.Calendar /></div>
-          No classes today
+          {isSourceFailure(sourceState)
+            ? 'Today’s classes are unavailable while the source is down — not a free day.'
+            : 'No classes today'}
         </div>
       ) : dataLoading ? (
         <div className="sched-skeleton-list">
@@ -2149,6 +2160,7 @@ function AttendanceScreen({
   onRetry,
   portalConnected = true,
   onOpenPortal,
+  onReconnect,
 }: {
   attendance: AttendanceCourse[]
   parserStatus?: 'ok' | 'structure_mismatch'
@@ -2160,6 +2172,7 @@ function AttendanceScreen({
   onRetry?: () => void
   portalConnected?: boolean
   onOpenPortal?: () => void
+  onReconnect?: () => void
 }) {
   const [activeInsight, setActiveInsight] = useState<"planner" | null>(null)
   const plannerCourses = useMemo(
@@ -2211,6 +2224,7 @@ function AttendanceScreen({
           refreshing={refreshing}
           portalConnected={portalConnected}
           onOpenPortal={onOpenPortal}
+          onReconnect={onReconnect}
         />
       )}
       {parserStatus === 'structure_mismatch' && hasAttendanceData && (
@@ -4871,7 +4885,13 @@ export default function App() {
       } catch (err) {
         const msg = (err as Error).message ?? ''
         if (msg.includes('Session expired') || msg.includes('Not authenticated')) {
-          const recovered = await handleSessionExpired()
+          // Silent recovery only — background badge counts never log out.
+          let recovered = false
+          try {
+            recovered = await tryAutoRelogin()
+          } catch {
+            recovered = false
+          }
           if (recovered) {
             // Token refreshed; reschedule a poll immediately.
             if (!disposed) {
@@ -4934,7 +4954,9 @@ export default function App() {
         if (disposed) return
         const msg = (err as Error).message ?? ''
         if (msg.includes('Session expired') || msg.includes('Not authenticated')) {
-          void handleSessionExpired()
+          // Never bounce to login from a background fetch — the attendance
+          // failure card owns the visible auth state and the explicit action.
+          void tryAutoRelogin().catch(() => false)
           disposed = true
           return
         }
@@ -5083,12 +5105,22 @@ export default function App() {
       } catch (err) {
         const msg = (err as Error).message ?? ''
         if (msg.includes('Session expired') || msg.includes('Not authenticated')) {
-          const recovered = await handleSessionExpired()
+          // Silent recovery only (vault). Never bounce the user to the login
+          // screen from a background poll — the failure card owns the visible
+          // auth_failure state and the explicit "Sign in again" action.
+          let recovered = false
+          try {
+            recovered = await tryAutoRelogin()
+          } catch {
+            recovered = false
+          }
           if (recovered) {
             // Retry the poll cycle on the fresh token.
             pollRef.current = window.setTimeout(() => { void runPoll() }, 1200)
             return
           }
+          // syncAttendanceState already recorded the auth_failure state; stop
+          // polling and let the failure card offer "Sign in again".
           disposed = true
           return
         }
@@ -5128,6 +5160,13 @@ export default function App() {
       .finally(() => setCalendarLoading(false))
   }, [screen, loggedIn, calendarEvents.length])
 
+  const handleSignInAgain = useCallback(() => {
+    // Explicit user action from a failure card: try a silent recovery first
+    // (vault), otherwise tear down the dead session and land on login.
+    // The password is not vaulted, so only the user can re-authenticate.
+    void handleSessionExpired()
+  }, [handleSessionExpired])
+
   async function handleRefresh() {
     setRefreshing(true)
     try {
@@ -5135,7 +5174,14 @@ export default function App() {
     } catch (err) {
       const msg = (err as Error).message ?? ''
       if (msg.includes('Session expired') || msg.includes('Not authenticated')) {
-        const recovered = await handleSessionExpired()
+        // Silent recovery only; the failure card owns the visible state and
+        // the explicit "Sign in again" action (no surprise logouts).
+        let recovered = false
+        try {
+          recovered = await tryAutoRelogin()
+        } catch {
+          recovered = false
+        }
         if (recovered) {
           try {
             await syncAttendanceState({ forceDayOrderFetch: true, notifyOnChange: true })
@@ -5410,6 +5456,7 @@ export default function App() {
             sourceMessage={sourceMessage}
             portalConnected={portalSnapshot !== null}
             onOpenPortal={() => setScreen('portal')}
+            onReconnect={handleSignInAgain}
             onOpenCooking={() => setScreen('cooking')}
           />
         )}
@@ -5425,6 +5472,7 @@ export default function App() {
             onRetry={handleRefresh}
             portalConnected={portalSnapshot !== null}
             onOpenPortal={() => setScreen('portal')}
+            onReconnect={handleSignInAgain}
           />
         )}
         {screen === "schedule" && (
