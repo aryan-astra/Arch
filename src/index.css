@@ -5699,6 +5699,25 @@ p.login-title-big,
     color: inherit;
   }
 
+  /* The dock only renders a label span for the active tab. On desktop every
+     sidebar row needs a label, so inactive rows read theirs from the button's
+     aria-label. The active row already has the real animated label. */
+  .expandable-nav-btn:not(.active)::after {
+    content: attr(aria-label);
+    font-size: 13.5px;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    color: #8e9192;
+    white-space: nowrap;
+    margin-left: 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .expandable-nav-btn:not(.active):hover::after {
+    color: #c4c7c8;
+  }
+
   .expandable-nav-trailing {
     display: flex;
     flex-direction: column;

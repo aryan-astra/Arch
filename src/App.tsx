@@ -1887,7 +1887,7 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
 
       {/* Quick stats — desktop only */}
       <div className="home-stats-row">
-          <div className="home-stat-card${!hasAttendanceData || dataLoading ? ' stat-neutral' : overall < 75 ? ' stat-danger' : overall < 85 ? ' stat-warning' : ' stat-safe'}">
+          <div className={`home-stat-card${!hasAttendanceData || dataLoading ? ' stat-neutral' : overall !== null && overall < 75 ? ' stat-danger' : overall !== null && overall < 85 ? ' stat-warning' : ' stat-safe'}`}>
             <div className="home-stat-label">Attendance</div>
             <div className="home-stat-value">{dataLoading || !hasAttendanceData ? '—' : `${formatDerivedNumber(animatedOverall)}%`}</div>
             <div className="home-stat-sub">{hasAttendanceData ? `${attendance.length} course${attendance.length === 1 ? '' : 's'}` : 'no data'}</div>
