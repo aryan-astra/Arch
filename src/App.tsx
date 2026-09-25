@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react"
 import { Home, BarChart2, Clock3, CalendarDays, TrendingUp, User, UtensilsCrossed, Check, Users, BookOpen, Globe } from "lucide-react"
 import { CartesianGrid, Area, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import {
@@ -31,7 +31,6 @@ import { ExpandableNav } from "./components/expandable-tabs"
 import { HeroBadge } from "./components/HeroBadge"
 import { GradualBlur } from "./components/GradualBlur"
 import Grainient from "./components/Grainient"
-import { AnimatedShinyText } from "./components/AnimatedShinyText"
 import { LightRays } from "./components/LightRays"
 import BlurText from "./components/BlurText"
 import { AcademiaLogo } from "./components/AcademiaLogo"
@@ -208,9 +207,6 @@ applyTheme(getSavedTheme())
 // ─── Constants ─────────────────────────────────────────────────────────────────
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
-function fmtDate(d = new Date()): string {
-  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })
-}
 function fmt12(time24: string): string {
   const [hStr, mStr] = time24.trim().split(":")
   const h = parseInt(hStr ?? "0", 10)
@@ -401,7 +397,7 @@ type TabCachePayload = {
 
 const ATTENDANCE_SNAPSHOT_PREFIX = 'arch.attendance.snapshot.'
 const TAB_CACHE_PREFIX = 'arch.tabcache.v1.'
-const TAB_CACHE_VERSION = 5
+const TAB_CACHE_VERSION = 6
 const TAB_CACHE_MAX_AGE_MS = 21 * 24 * 60 * 60 * 1000
 const DAY_ORDER_REFRESH_MS = 10 * 60 * 1000
 const ATTENDANCE_POLL_INTERVALS: Record<AttendancePollingMode, number> = {
@@ -828,25 +824,25 @@ function classifySourceError(err: unknown): { state: SourceSyncState; message: s
   ) {
     return {
       state: "network_failure",
-      message: "Arch could not reach the SRM source. Check your connection and retry.",
+      message: "Couldn't reach SRM. Check your connection and retry.",
     }
   }
   if (msg.includes("could not parse") || msg.includes("structure may have changed")) {
     return {
       state: "parser_failure",
-      message: "SRM served a page Arch could not read. Your attendance is unavailable, not zero — retry or open Academia directly.",
+      message: "SRM served a page Arch couldn't read. Attendance isn't zero — just unreadable.",
     }
   }
   if (msg.includes("http 403") || msg.includes("denies access") || msg.includes("disabled between semesters")) {
     return {
       state: "upstream_failure",
-      message: "SRM is refusing this page right now (Academia commonly returns 403 between semesters). Nothing is wrong with your account.",
+      message: "SRM is refusing this page (common between semesters). Your account is fine.",
     }
   }
   if (msg.includes("http 5") || msg.includes("server error")) {
     return {
       state: "upstream_failure",
-      message: "The SRM source returned a server error. Arch kept your last good data — retry in a minute.",
+      message: "SRM returned a server error. Your last good data is kept — retry in a minute.",
     }
   }
   return {
@@ -913,7 +909,7 @@ function compareInternalMarks(a: InternalMark, b: InternalMark): number {
 function shortCourseTitle(title: string): string {
   const cleaned = title.replace(/\s+/g, ' ').trim()
   if (cleaned.length <= 34) return cleaned
-  return `${cleaned.slice(0, 31).trimEnd()}...`
+  return `${cleaned.slice(0, 31).trimEnd()}…`
 }
 
 // Merge consecutive same-course periods
@@ -1250,7 +1246,6 @@ function CalendarScreen({ events, loading, error, onDayOrderSync }: {
       <DesktopPageHeader title="Academic Calendar" />
       <div className="attn-hero">
         <div>
-          <div className="stat-label">Academic Calendar</div>
           <div className="attn-hero-pct calendar-hero-pct">
             {toMonthLabel(activeMonth)}
           </div>
@@ -1593,7 +1588,6 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
           <li><Check size={13} strokeWidth={2.5} className="lrp-check" /><span>Open &amp; transparent by design</span></li>
           <li><Check size={13} strokeWidth={2.5} className="lrp-check" /><span>Your data stays yours</span></li>
         </ul>
-        <div className="lrp-tagline">Arch will always be free and you will never ever be forced to pay.</div>
       </div>
       <div className="login-hero">
         <div className="login-logo login-logo--mobile" aria-hidden>
@@ -1617,19 +1611,13 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
         />
         <div className="login-subtitle">Unofficial SRM student companion</div>
         <p className="login-tagline">
-          Access your academic records, manage courses, and connect with the university ecosystem through a modern, unified platform.
+          Access your academic records, manage courses, and connect with the university ecosystem.
         </p>
         <div className="login-mobile-note">Currently optimized for mobile view.</div>
         <div className="login-community-note">
-          Made for the SRM community,{" "}
           <a className="login-feedback-link" href={FEEDBACK_MAILTO}>
-            feedback is highly appreciated.
+            Send feedback
           </a>
-        </div>
-        <div className="login-free-note login-free-note-highlight">
-          <span className="login-free-note-text">
-            Arch will always be free and you will never ever be forced to pay.
-          </span>
         </div>
       </div>
       <div className="login-form-area">
@@ -1795,7 +1783,7 @@ function SourceStatusNotice({ state, message, hasData, updatedLabel, onRetry, re
         </div>
         {!portalConnected && onOpenPortal && (
           <div className="source-failure-hint">
-            The Student Portal carries the same attendance officially — connecting it syncs attendance and marks here.
+            The Student Portal has the same attendance officially — connect it to sync attendance and marks.
           </div>
         )}
       </div>
@@ -1806,8 +1794,7 @@ function SourceStatusNotice({ state, message, hasData, updatedLabel, onRetry, re
       <div className="source-failure-card source-empty-card" role="status">
         <div className="source-failure-kicker">No attendance rows</div>
         <div className="source-failure-msg">
-          SRM responded successfully but has no attendance records for this account yet. That is an empty source, not a
-          failed one.
+          SRM has no attendance records for this account yet.
         </div>
       </div>
     )
@@ -1815,7 +1802,7 @@ function SourceStatusNotice({ state, message, hasData, updatedLabel, onRetry, re
   return null
 }
 
-function HomeScreen({ student, fallbackName, attendance, timetableCourses, timetableByDay, refreshing, onRefresh, dayOrder, onDayOrderChange, lastUpdated, dataLoading, sourceState = 'idle', sourceMessage = '', portalConnected = true, onOpenPortal, onReconnect, onOpenCooking }: {
+function HomeScreen({ student, fallbackName, attendance, timetableCourses, timetableByDay, refreshing, onRefresh, dayOrder, onDayOrderChange, lastUpdated, dataLoading, sourceState = 'idle', sourceMessage = '', portalConnected = true, onOpenPortal, onReconnect }: {
   student: StudentInfo
   fallbackName: string
   attendance: AttendanceCourse[]
@@ -1832,7 +1819,6 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
   portalConnected?: boolean
   onOpenPortal?: () => void
   onReconnect?: () => void
-  onOpenCooking: () => void
 }) {
   const overall = overallPct(attendance)
   const animatedOverall = useCountUp(overall ?? 0)
@@ -1873,8 +1859,6 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
     if (section) parts.push(section.toUpperCase())
     return parts.length > 0 ? parts.join(' · ') : 'Syncing profile…'
   })()
-  const normalizedCurrentVersion = CURRENT_APP_VERSION.trim().replace(/^v/i, '')
-  const homeVersionLabel = `🪸 Updated version : v${normalizedCurrentVersion}`
 
   return (
     <>
@@ -1886,26 +1870,14 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
             <div className="welcome-name">{displayName}</div>
           </div>
           <div className="welcome-row-actions">
-            <button
-              type="button"
-              className="welcome-version-chip"
-              onClick={onOpenCooking}
-              aria-label="Open changelog"
-              title="Open changelog"
-            >
-              <AnimatedShinyText className="welcome-version-text" shimmerWidth={240}>
-                {homeVersionLabel}
-              </AnimatedShinyText>
+            <button type="button" className="day-badge" onClick={() => setShowDayPicker(true)}>
+              {dayOrder ? `Day ${dayOrder}` : 'No day order'}
             </button>
-            <span className="day-badge" onClick={() => setShowDayPicker(true)}>
-              {dayOrder ? `Day ${dayOrder}` : 'No Day Order'}
-            </span>
           </div>
         </div>
         <div className="welcome-meta">
           <span className="meta-pill">{student.regNo || "Loading ID…"}</span>
           <span className="meta-pill">{semesterSectionLabel}</span>
-          <span className="meta-pill">{fmtDate()}</span>
         </div>
       </div>
 
@@ -1951,15 +1923,15 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
           <div className={`next-class-card${classStatus.type === 'now' ? ' live' : ''}`}>
             <div className="next-class-label">
               {classStatus.type === 'now' ? (
-                <><span className="live-dot" /> NOW · Ends in {classStatus.endsIn}m</>
+                <><span className="live-dot" /> Now · ends in {classStatus.endsIn}m</>
               ) : classStatus.startsIn >= 60 ? (
-                <>NEXT · In {Math.floor(classStatus.startsIn / 60)}h {classStatus.startsIn % 60}m</>
+                <>Next · in {Math.floor(classStatus.startsIn / 60)}h {classStatus.startsIn % 60}m</>
               ) : (
-                <>NEXT · In {classStatus.startsIn} min</>
+                <>Next · in {classStatus.startsIn} min</>
               )}
             </div>
             <div className="next-class-title">{classStatus.cls.course.title}</div>
-            <div className="next-class-meta">{classStatus.cls.course.faculty} · {classStatus.cls.course.room}</div>
+            <div className="next-class-meta">{[classStatus.cls.course.faculty, classStatus.cls.course.room].filter(Boolean).join(' · ')}</div>
             <div className="next-class-footer">
               <span className="next-class-time">
                 {fmtTimeSlot(classStatus.cls.timeSlot).start} – {fmtTimeSlot(classStatus.cls.timeSlot).end}
@@ -2027,7 +1999,7 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
 
       {/* Today schedule */}
       <div className="sched-header">
-        <span className="sched-header-title">Today · {dayOrder ? `Day ${dayOrder}` : 'No Day Order'}</span>
+        <span className="sched-header-title">Today · {dayOrder ? `Day ${dayOrder}` : 'No day order'}</span>
         <div className="sched-header-right">
           {updatedLabel && <span className="last-updated-label">{updatedLabel}</span>}
           <button className="refresh-btn" onClick={onRefresh} disabled={refreshing}>
@@ -2077,6 +2049,16 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
                 <div
                   className="sched-item"
                   onClick={() => cls.count > 1 && setExpandedKey(isExpanded ? null : itemKey)}
+                  {...(cls.count > 1 ? {
+                    role: 'button',
+                    tabIndex: 0,
+                    onKeyDown: (e: ReactKeyboardEvent) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        setExpandedKey(isExpanded ? null : itemKey)
+                      }
+                    },
+                  } : {})}
                 >
                   <div className="sched-time-col">
                     <span className="sched-start">{start}</span>
@@ -2084,7 +2066,7 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
                   </div>
                   <div className="sched-body">
                     <div className="sched-subject">{cls.course.title}</div>
-                    <div className="sched-meta">{cls.course.faculty} · {cls.course.room}</div>
+                    <div className="sched-meta">{[cls.course.faculty, cls.course.room].filter(Boolean).join(' · ')}</div>
                     {isLive && (
                       <div className="sched-live-chip">
                         <span className="live-dot" />
@@ -2126,7 +2108,7 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
                 className={`day-picker-btn${dayOrder === null ? " active" : ""}`}
                 onClick={() => { onDayOrderChange(null); setShowDayPicker(false) }}
               >
-                No Day Order
+                No day order
               </button>
               {[1,2,3,4,5].map(d => (
                 <button
@@ -2683,28 +2665,29 @@ function MarksScreen({ attendance, marks }: { attendance: AttendanceCourse[]; ma
         </div>
       </div>
 
-      <div className="section-header">
-        <span className="section-title">Theory</span>
-      </div>
       {theoryRows.length === 0 && practicalRows.length === 0 ? (
         <div className="course-list course-list-empty">
           <div className="course-empty-title">No marks yet</div>
           <div className="course-empty-sub">
-            Internal marks appear here once Academia publishes them or the Student Portal is connected. Missing is not zero.
+            Internal marks appear here once Academia publishes them or the Student Portal is connected.
           </div>
         </div>
       ) : (
+      <>
+      <div className="section-header">
+        <span className="section-title">Theory</span>
+      </div>
       <div className="course-list">
         {theoryRows.map(renderRow)}
       </div>
-      )}
-
       <div className="section-header">
         <span className="section-title">Practical</span>
       </div>
       <div className="course-list">
         {practicalRows.map(renderRow)}
       </div>
+      </>
+      )}
 
       <div className="page-spacer" />
     </>
@@ -3136,7 +3119,7 @@ function ProfileScreen({
         </button>
       </div>
       <div className="profile-alert-note">
-        Open to see short version-wise changes.
+        Open for short version-wise changes.
       </div>
 
       {showAdminMetrics && (
@@ -3511,11 +3494,13 @@ function CommunityScreen({ isAdmin }: { isAdmin: boolean }) {
             </span>
             <span style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, opacity: 0.8, flexWrap: 'wrap' }}>
               <span>{item.kind} · {item.state} · ★ {item.voteSum ?? 0}</span>
-              <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void handleVote(item.id, 1) }} aria-label="Mark useful">+1</button>
-              <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void handleVote(item.id, -1) }} aria-label="Mark not useful">−1</button>
-              <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void toggleCorrections(item.id) }}>
+              <span className="paper-actions">
+              <button type="button" className="btn-list-item secondary" onClick={() => { void handleVote(item.id, 1) }} aria-label="Mark useful">+1</button>
+              <button type="button" className="btn-list-item secondary" onClick={() => { void handleVote(item.id, -1) }} aria-label="Mark not useful">−1</button>
+              <button type="button" className="btn-list-item secondary" onClick={() => { void toggleCorrections(item.id) }}>
                 {expandedId === item.id ? 'Hide' : `Corrections (${item.correctionCount ?? item.correctionsCount ?? 0})`}
               </button>
+              </span>
             </span>
             {expandedId === item.id && detail && (
               <span style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%', fontSize: 12 }}>
@@ -3581,7 +3566,7 @@ function CommunityScreen({ isAdmin }: { isAdmin: boolean }) {
           </button>
         </div>
       </form>
-      <div className="profile-alert-note">Community info never overrides official SRM data. Corrections create new records; nothing is silently edited.</div>
+      <div className="profile-alert-note">Community info never overrides official SRM data.</div>
       <div className="page-spacer" />
     </>
   )
@@ -3728,21 +3713,21 @@ function ResourcesScreen({ isAdmin }: { isAdmin: boolean }) {
         {items.map((r) => (
           <div key={r.id} className="card-row" style={{ alignItems: 'flex-start', flexDirection: 'column', gap: 4 }}>
             <span className="card-row-key">{r.canonical_filename}</span>
-            <span className="card-row-val">{r.year} · unit {r.unit} · {r.subject} · {r.moderation_state} · ↓{r.access_count}</span>
-            <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap', fontSize: 12 }}>
-              <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void handleDownload(r.id, r.canonical_filename) }}>
+            <span className="card-row-val">{r.year} · Unit {r.unit} · {r.subject} · {r.moderation_state} · ↓{r.access_count}</span>
+            <span className="paper-actions">
+              <button type="button" className="btn-list-item secondary" onClick={() => { void handleDownload(r.id, r.canonical_filename) }}>
                 Download
               </button>
               {[1, 2, 3, 4, 5].map((n) => (
-                <button key={n} type="button" className="btn-list-item secondary" style={{ padding: '4px 8px' }} aria-label={`Rate ${n}`} onClick={() => { void handleRate(r.id, n) }}>
+                <button key={n} type="button" className="btn-list-item secondary" aria-label={`Rate ${n}`} onClick={() => { void handleRate(r.id, n) }}>
                   {n}
                 </button>
               ))}
               {isAdmin && (
                 <>
-                  <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void handleModerate(r.id, 'approved') }}>Approve</button>
-                  <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void handleModerate(r.id, 'quarantined') }}>Quarantine</button>
-                  <button type="button" className="btn-list-item secondary" style={{ padding: '4px 10px' }} onClick={() => { void handleModerate(r.id, 'removed') }}>Remove</button>
+                  <button type="button" className="btn-list-item secondary" onClick={() => { void handleModerate(r.id, 'approved') }}>Approve</button>
+                  <button type="button" className="btn-list-item secondary" onClick={() => { void handleModerate(r.id, 'quarantined') }}>Quarantine</button>
+                  <button type="button" className="btn-list-item secondary" onClick={() => { void handleModerate(r.id, 'removed') }}>Remove</button>
                 </>
               )}
             </span>
@@ -3782,7 +3767,7 @@ function ResourcesScreen({ isAdmin }: { isAdmin: boolean }) {
           </label>
         </div>
       </div>
-      <div className="profile-alert-note">Exact duplicates (SHA-256) are rejected automatically. Files are served through Arch, never via raw storage URLs.</div>
+      <div className="profile-alert-note">Exact duplicates are rejected automatically.</div>
       <div className="page-spacer" />
     </>
   )
@@ -3929,19 +3914,17 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
 
   return (
     <>
-      <DesktopPageHeader title="Student Portal" subtitle="Live session · CAPTCHA sign-in" />
+      <DesktopPageHeader title="Student Portal" subtitle={connected ? 'Connected' : 'CAPTCHA sign-in'} />
       {!connected ? (
         <form className="card-group" onSubmit={(e) => { void handleStart(e) }}>
           <div className="section-header"><span className="section-title">Connect Student Portal</span></div>
           {error && <div className="profile-alert-note">{error}</div>}
           <p className="portal-hint">
-            The Student Portal is the official source for attendance, internal marks, grade history and the academic
-            calendar. Your NetID is <strong>{netId || '—'}</strong> — enter your password and the characters from the
-            image. Arch signs in once and keeps the session, so this is not a per-sync step. The password is sent once
-            and never stored.
+            The official source for attendance, marks, grades and the academic calendar. Your NetID is <strong>{netId || '—'}</strong> —
+            sign in once with your password and the CAPTCHA. Your password is never stored.
           </p>
           <div className="btn-row">
-            <button type="submit" className="btn-list-item secondary" disabled={busy || !netId}>
+            <button type="submit" className="source-retry-btn" disabled={busy || !netId}>
               {busy ? 'Contacting portal…' : 'Start portal sign-in'}
             </button>
           </div>
@@ -3961,7 +3944,7 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
             <input className="theme-select" value={captchaText} maxLength={12} onChange={(e) => setCaptchaText(e.target.value)} placeholder="Type the characters above" style={{ flex: 1 }} required autoComplete="off" />
           </div>
           <div className="btn-row">
-            <button type="submit" className="btn-list-item secondary" disabled={busy}>
+            <button type="submit" className="source-retry-btn" disabled={busy}>
               {busy ? 'Signing in…' : 'Sign in to portal'}
             </button>
           </div>
@@ -3977,7 +3960,7 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
             <button type="button" className="source-retry-btn" onClick={() => { void refreshAll() }} disabled={busy}>
               {busy ? 'Syncing…' : 'Sync now'}
             </button>
-            <button type="button" className="source-retry-btn" onClick={disconnect}>Disconnect</button>
+            <button type="button" className="source-retry-btn source-portal-btn" onClick={disconnect}>Disconnect</button>
           </div>
           {error && <div className="profile-alert-note">{error}</div>}
 
@@ -4127,7 +4110,7 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
           </div>
         </>
       )}
-      <div className="profile-alert-note">Portal values are official source data. Sessions are independent from Academia; expiry always asks for a fresh CAPTCHA.</div>
+      <div className="profile-alert-note">Official portal data. Sessions expire independently of Academia.</div>
       <div className="page-spacer" />
     </>
   )
@@ -5460,7 +5443,6 @@ export default function App() {
             portalConnected={portalSnapshot !== null}
             onOpenPortal={() => setScreen('portal')}
             onReconnect={handleSignInAgain}
-            onOpenCooking={() => setScreen('cooking')}
           />
         )}
         {screen === "attendance" && (

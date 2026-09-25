@@ -205,8 +205,8 @@ function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: Ba
         )
       })
       // Order runs bottom-up: card top edge → j3 → j2 → j1 → fixed anchor.
-      // Ending at the top edge (not the card center) keeps the rope — which
-      // renders with depthTest off — from crossing the card face text.
+      // The rope depth-tests against the card so any swing that carries it
+      // behind the face tucks it out of sight instead of crossing the text.
       // The mesh group sits at y=-1.2 inside the body with half-height 1.125
       // scaled, so the edge is at (-1.2 + 1.125*scale), tucked 2% inside.
       vec.copy(card.current.translation() as any)
@@ -308,7 +308,7 @@ function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: Ba
         <meshLineGeometry />
         <meshLineMaterial
           color="white"
-          depthTest={false}
+          depthTest={true}
           resolution={[Math.max(1, Math.round(canvasSize.width * canvasDpr)), Math.max(1, Math.round(canvasSize.height * canvasDpr))]}
           useMap
           map={bandTexture}

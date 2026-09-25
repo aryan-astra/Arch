@@ -120,7 +120,7 @@ function renderBootstrapFallback(error: unknown) {
   // Build via DOM (textContent) — never innerHTML untrusted strings.
   host.textContent = ''
   const wrap = document.createElement('div')
-  wrap.setAttribute('style', "min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#000;color:#f2f2f7;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','SF Pro Text','Helvetica Neue',Arial,sans-serif;")
+  wrap.setAttribute('style', "min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#0A0A0B;color:#f2f2f7;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','SF Pro Text','Helvetica Neue',Arial,sans-serif;")
   const card = document.createElement('div')
   card.setAttribute('style', 'width:min(92vw,430px);padding:18px;border:1px solid rgba(255,255,255,0.14);border-radius:16px;background:rgba(255,255,255,0.06);box-shadow:0 18px 40px rgba(0,0,0,0.35);')
   const h = document.createElement('h1')
@@ -136,7 +136,7 @@ function renderBootstrapFallback(error: unknown) {
   row.setAttribute('style', 'display:flex;gap:8px;flex-wrap:wrap;')
   const retry = document.createElement('button')
   retry.id = 'arch-boot-retry'
-  retry.setAttribute('style', 'border:0;border-radius:999px;padding:9px 14px;font-size:12px;font-weight:700;background:#ffffff;color:#111;cursor:pointer;')
+  retry.setAttribute('style', 'border:0;border-radius:999px;padding:9px 14px;font-size:12px;font-weight:700;background:#0071E3;color:#ffffff;cursor:pointer;')
   retry.textContent = 'Reload'
   const reset = document.createElement('button')
   reset.id = 'arch-boot-reset'

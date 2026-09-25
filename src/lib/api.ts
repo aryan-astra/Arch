@@ -78,6 +78,12 @@ function parseCourseCode(cell: Element | null, fallback: string): string {
   return (codeMatch?.[0] ?? combined).trim()
 }
 
+// Academia appends the staff ID in parentheses ("Dr. X (103261)") —
+// noise for display, so strip the trailing numeric ID.
+function stripFacultyId(raw: string): string {
+  return raw.replace(/\s*\(\d[\d\s]*\)\s*$/, '').trim()
+}
+
 const THEORY_SLOT_TOKEN_PATTERN = /^[A-G](?:\d+)?$/i
 const PRACTICAL_SLOT_TOKEN_PATTERN = /^P\d+$/i
 const LAB_SLOT_TOKEN_PATTERN = /^L\d+$/i
@@ -219,7 +225,7 @@ export function parseAttendancePage(html: string): LiveAttendanceResult {
       const title = valueAt(titleIdx)
       const courseType = valueAt(typeIdx) || 'Theory'
       const normalizedCourseType = courseType.toLowerCase()
-      const faculty = valueAt(facultyIdx)
+      const faculty = stripFacultyId(valueAt(facultyIdx))
       const slot = valueAt(slotIdx)
       const room = valueAt(roomIdx)
       const conducted = parseInt(valueAt(conductedIdx), 10) || 0
@@ -799,7 +805,7 @@ function parseTimetableCourseMetadata(html: string): TimetableCourseMetadata {
     const credit = Number.parseFloat(creditRaw)
     const courseTypeRaw = column(cells, 'course type')
     const category = column(cells, 'category')
-    const faculty = column(cells, 'faculty name')
+    const faculty = stripFacultyId(column(cells, 'faculty name'))
     const slotRaw = column(cells, 'slot')
     const room = column(cells, 'room no.')
     const academicYear = column(cells, 'academic year')
