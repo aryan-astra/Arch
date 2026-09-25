@@ -452,6 +452,47 @@ async function initRedisStore() {  if (!REDIS_URL) {
   console.log('[session-store] Redis session store connected.')
 }
 
+// Local session persistence: in-memory is the hot path, SQLite is the durable
+// path so restarting the local dev server never signs the student out of their
+// own machine (the SRM cookies are the same either way).
+function persistSessionRow(token, session) {
+  const db = getLocalDb()
+  if (!db) return
+  try {
+    db.prepare(
+      'INSERT INTO source_sessions (token, email, payload, created_at, expires_at) VALUES (?, ?, ?, ?, ?) ' +
+      'ON CONFLICT(token) DO UPDATE SET email = excluded.email, payload = excluded.payload, ' +
+      'created_at = excluded.created_at, expires_at = excluded.expires_at',
+    ).run(
+      token,
+      session.email || '',
+      JSON.stringify(session),
+      Number(session.createdAt) || Date.now(),
+      Number(session.expiresAt) || Date.now() + BROWSER_TTL_MS,
+    )
+  } catch (err) {
+    console.warn('[session-store] Could not persist session locally:', err.message)
+  }
+}
+
+function loadSessionRow(token) {
+  const db = getLocalDb()
+  if (!db) return null
+  try {
+    const row = db.prepare('SELECT payload, expires_at FROM source_sessions WHERE token = ?').get(token)
+    if (!row) return null
+    if (Number(row.expires_at) <= Date.now()) {
+      db.prepare('DELETE FROM source_sessions WHERE token = ?').run(token)
+      return null
+    }
+    const session = JSON.parse(row.payload)
+    return session && typeof session === 'object' ? session : null
+  } catch (err) {
+    console.warn('[session-store] Could not read persisted session:', err.message)
+    return null
+  }
+}
+
 async function persistSession(token, session) {
   if (redisClient) {
     const ttlMs = Math.max(1000, (session.expiresAt || Date.now()) - Date.now())
@@ -459,6 +500,7 @@ async function persistSession(token, session) {
     return
   }
   sessions.set(token, session)
+  persistSessionRow(token, session)
 }
 
 async function deleteSession(token) {
@@ -468,6 +510,14 @@ async function deleteSession(token) {
     return
   }
   sessions.delete(token)
+  const db = getLocalDb()
+  if (db) {
+    try {
+      db.prepare('DELETE FROM source_sessions WHERE token = ?').run(token)
+    } catch (err) {
+      console.warn('[session-store] Could not delete persisted session:', err.message)
+    }
+  }
 }
 
 async function getActiveSession(token) {
@@ -486,7 +536,8 @@ async function getActiveSession(token) {
       return null
     }
   } else {
-    session = sessions.get(token)
+    session = sessions.get(token) || loadSessionRow(token)
+    if (session && !sessions.has(token)) sessions.set(token, session)
   }
   if (!session) return null
   if (!fromRedis && typeof session.expiresAt === 'number' && session.expiresAt <= Date.now()) {
@@ -1308,6 +1359,59 @@ app.post('/auth/push/test', async (req, res) => {
   res.json({ ok: true, results })
 })
 
+// GET /auth/menu — server-side discovery of the student's own SRM menu.
+// The app shell (BASE/) carries the live menu with href="#Page:<name>" links.
+// Page names change every semester, so adapters must discover them here
+// instead of hardcoding e.g. "My_Time_Table_2023_24".
+app.get('/auth/menu', async (req, res) => {
+  const token = req.headers['x-session-token']
+  const session = await getActiveSession(token)
+  if (!session) {
+    return res.status(401).json({ error: 'Not authenticated', reason: 'session_missing' })
+  }
+  await touchSession(token, session)
+  try {
+    const resp = await axios.get(`${BASE}/`, {
+      headers: {
+        Cookie: session.cookieString,
+        'User-Agent': UA,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        Referer: `${PORTAL_URL}/`,
+      },
+      ...(SRM_HTTPS_AGENT ? { httpsAgent: SRM_HTTPS_AGENT } : {}),
+      timeout: PROXY_TIMEOUT_MS,
+      maxRedirects: 5,
+      responseType: 'arraybuffer',
+      validateStatus: () => true,
+    })
+    if (resp.status === 401) {
+      await deleteSession(token)
+      return res.status(401).json({ error: 'Session expired — please log in again', reason: 'upstream_auth_drift' })
+    }
+    const html = Buffer.isBuffer(resp.data) ? resp.data.toString('utf8') : String(resp.data || '')
+    if (hasUpstreamAuthDrift('text/html', html)) {
+      await deleteSession(token)
+      return res.status(401).json({ error: 'Session expired — please log in again', reason: 'upstream_auth_drift' })
+    }
+    if (resp.status >= 400) {
+      return res.status(resp.status).json({ error: `Upstream menu request failed: HTTP ${resp.status}`, reason: 'upstream_error' })
+    }
+    const pages = Array.from(html.matchAll(/#Page:([A-Za-z0-9_]+)/g)).map((m) => m[1])
+    const forms = Array.from(html.matchAll(/#Form:([A-Za-z0-9_]+)/g)).map((m) => m[1])
+    const reports = Array.from(html.matchAll(/#Report:([A-Za-z0-9_]+)/g)).map((m) => m[1])
+    res.set('Cache-Control', 'private, no-store')
+    res.json({
+      ok: true,
+      pages: Array.from(new Set(pages)),
+      forms: Array.from(new Set(forms)),
+      reports: Array.from(new Set(reports)),
+    })
+  } catch (err) {
+    console.error('[menu] discovery failed:', err.message)
+    res.status(502).json({ error: err.message, reason: 'menu_discovery_failed' })
+  }
+})
+
 // GET /proxy/* — proxy authenticated requests
 app.use('/proxy', async (req, res) => {
   const token = req.headers['x-session-token']
@@ -1483,6 +1587,14 @@ function sweepExpiredInMemorySessions() {
       sessions.delete(token)
     }
   }
+  const db = getLocalDb()
+  if (db) {
+    try {
+      db.prepare('DELETE FROM source_sessions WHERE expires_at <= ?').run(now)
+    } catch (err) {
+      console.warn('[session-store] Could not sweep persisted sessions:', err.message)
+    }
+  }
 }
 
 const PORT = Number(process.env.PORT || 3001)
@@ -1539,8 +1651,9 @@ function initLocalLayer() {
     console.error('[localapi] Failed to register local routes:', err.message)
   }
   try {
-    const { registerPortalRoutes } = require('./lib/portal.cjs')
-    registerPortalRoutes(app, { recordAuthEvent, clientIp })
+      const { registerPortalRoutes } = require('./lib/portal.cjs')
+      const { makeSessionStore } = require('./lib/localdb.cjs')
+      registerPortalRoutes(app, { recordAuthEvent, clientIp, store: makeSessionStore(getLocalDb()) })
     console.log('[portal] Student Portal session routes registered (user-assisted CAPTCHA).')
   } catch (err) {
     console.error('[portal] Failed to register portal routes:', err.message)

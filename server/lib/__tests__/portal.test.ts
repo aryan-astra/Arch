@@ -3,10 +3,38 @@ import { describe, expect, it } from 'vitest'
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const portal = require('../portal.cjs') as {
   inputName: (html: string, re: RegExp) => string | null
+  loginFieldNames: (html: string) => {
+    username: string | null
+    password: string | null
+    captcha: string | null
+    hidden: Record<string, string>
+    extra: Record<string, string>
+  }
+  secureConfig: (html: string) => {
+    captchaText: string
+    captchaFieldName: string
+    domainFieldName: string
+    randomDelimiter: string
+  }
+  domainProof: (hostname: string) => string
   captchaImgUrl: (html: string) => string | null
   looksLikeLoginPage: (html: string) => boolean
   looksInvalidCredentials: (html: string) => boolean
 }
+
+// Sanitized shape of the live login page (field names/values fictitious).
+const LOGIN_HTML = `<html><body><form id="login_form" action="/srmiststudentportal/LoginServlet">
+<input type="text" name="username" placeholder="NetID">
+<input type="password" name="password" placeholder="Password">
+<input type="text" id="ph_abc123" name="ph_abc123" tabindex="-1" autocomplete="off">
+<input type="text" name="captcha" placeholder="Captcha" maxlength="8">
+<input type="hidden" name="fpPayload" id="fpPayload" />
+<input type="hidden" name="fpToken" id="fpToken"/>
+<input type="hidden" id="recaptchaToken" name="recaptchaToken" />
+<img id="secure_captcha" data-src="/srmiststudentportal/SCaptchaServlet?ts=1&token=abc" alt="Captcha">
+</form>
+<script>window.SECURE_CONFIG.captchaText = 'aB1cD2'; window.SECURE_CONFIG.captchaFieldName = 'cptoken_9f8e7d'; window.SECURE_CONFIG.domainFieldName = 'dtoken_123abc'; window.SECURE_CONFIG.randomDelimiter = '77x9';</script>
+</body></html>`
 
 describe('portal login helpers', () => {
   it('extracts dynamic field names near labels', () => {
@@ -30,5 +58,41 @@ describe('portal login helpers', () => {
     expect(portal.looksLikeLoginPage('<div>Dashboard</div>')).toBe(false)
     expect(portal.looksInvalidCredentials('<div>Invalid credentials</div>')).toBe(true)
     expect(portal.looksInvalidCredentials('<div>Welcome</div>')).toBe(false)
+  })
+
+  it('discovers login fields from input semantics, not labels', () => {
+    const fields = portal.loginFieldNames(LOGIN_HTML)
+    expect(fields.username).toBe('username')
+    expect(fields.password).toBe('password')
+    expect(fields.captcha).toBe('captcha')
+    expect(fields.hidden).toMatchObject({ fpPayload: '', fpToken: '', recaptchaToken: '' })
+    expect(fields.extra).toMatchObject({ username: '', ph_abc123: '', captcha: '' })
+  })
+
+  it('reads the page-embedded secure config for dynamic submit fields', () => {
+    const secure = portal.secureConfig(LOGIN_HTML)
+    expect(secure).toMatchObject({
+      captchaText: 'aB1cD2',
+      captchaFieldName: 'cptoken_9f8e7d',
+      domainFieldName: 'dtoken_123abc',
+      randomDelimiter: '77x9',
+    })
+    expect(portal.secureConfig('<html></html>')).toMatchObject({
+      captchaText: '',
+      captchaFieldName: '',
+      domainFieldName: '',
+      randomDelimiter: '',
+    })
+  })
+
+  it('builds the reversed-host domain proof like the page script', () => {
+    const expected = Buffer.from('sp.srmist.edu.in'.split('').reverse().join('')).toString('base64')
+    expect(portal.domainProof('sp.srmist.edu.in')).toBe(expected)
+  })
+
+  it('resolves the captcha image from its data-src attribute', () => {
+    expect(portal.captchaImgUrl(LOGIN_HTML)).toBe(
+      'https://sp.srmist.edu.in/srmiststudentportal/SCaptchaServlet?ts=1&token=abc',
+    )
   })
 })

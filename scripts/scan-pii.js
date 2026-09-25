@@ -31,6 +31,10 @@ const IGNORE_DIRS = [
   // Local browser-automation state (gitignored). Snapshots may contain the
   // upstream sites' own public example strings; never real committed data.
   '.playwright-mcp',
+  // Local operational folder (gitignored): dev supervisor, logs, temporary
+  // recon captures. Live session artifacts here are local-only by design;
+  // tracking protection is enforced via .gitignore + pre-commit review.
+  '.local/',
 ];
 
 // PII Patterns to detect
@@ -71,9 +75,13 @@ let issuesFound = 0;
 
 function shouldIgnore(filePath) {
   const relativePath = path.relative(REPO_ROOT, filePath);
-  
-  // Ignore node_modules, dist, etc
-  if (IGNORE_DIRS.some(dir => relativePath.includes(dir))) return true;
+  const normalized = relativePath.split(path.sep).join('/');
+  const segments = normalized.split('/');
+
+  // Ignore node_modules, dist, etc (match whole path segments so the rule
+  // works on every OS regardless of separator).
+  if (IGNORE_DIRS.some(dir => normalized.includes(dir.replace(/\\/g, '/')))) return true;
+  if (segments.includes('.local')) return true;
   
   // Ignore test files
   if (EXCLUDED_FILES.some(exclude => relativePath.includes(exclude))) return true;
