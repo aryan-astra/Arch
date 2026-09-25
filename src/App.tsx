@@ -1147,6 +1147,18 @@ function DesktopPageHeader({ title, subtitle }: { title: string; subtitle?: stri
 }
 
 // ─── Circulars screen ─────────────────────────────────────────────────────────
+// Academic year derived from the event dates themselves (e.g. 2026-07..2026-12
+// → "AY 2026–27"). Never hardcoded: the planner rolls every semester.
+function calendarYearLabel(events: AcademicCalendarEvent[]): string {
+  const years = Array.from(new Set(events.map((e) => e.date.slice(0, 4)))).sort()
+  if (years.length === 0) return ''
+  const first = Number.parseInt(years[0] ?? '', 10)
+  const last = Number.parseInt(years[years.length - 1] ?? '', 10)
+  if (!Number.isFinite(first)) return ''
+  if (!Number.isFinite(last) || last <= first) return `AY ${first}–${String(first + 1).slice(2)}`
+  return `AY ${first}–${String(last).slice(2)}`
+}
+
 function CalendarScreen({ events, loading, error, onDayOrderSync }: {
   events: AcademicCalendarEvent[]
   loading: boolean
@@ -1244,7 +1256,7 @@ function CalendarScreen({ events, loading, error, onDayOrderSync }: {
           </div>
         </div>
         <div className="attn-hero-right">
-          <div className="attn-hero-label">AY 2025–26</div>
+          <div className="attn-hero-label">{calendarYearLabel(events)}</div>
           <div className="attn-hero-sub">{loading ? 'Loading…' : `${events.length} entries`}</div>
         </div>
       </div>
@@ -2620,14 +2632,14 @@ function MarksScreen({ attendance, marks }: { attendance: AttendanceCourse[]; ma
           <div className="attendance-overview-main">
             <div className="attendance-overview-kicker">Internal marks summary</div>
             <div className="attendance-overview-pct">
-              {formatExactNumber(totalScored)}/{totalPossible || 0}
+              {marks.length > 0 ? `${formatExactNumber(totalScored)}/${formatExactNumber(totalPossible)}` : '—'}
             </div>
           </div>
           <div className="attendance-overview-side">
             <div className="attendance-overview-meta">
               <div className="attendance-overview-meta-item">
                 <span>Entered</span>
-                <strong>{enteredCourseCount}</strong>
+                <strong>{marks.length > 0 ? enteredCourseCount : '—'}</strong>
               </div>
             </div>
           </div>
@@ -2637,9 +2649,18 @@ function MarksScreen({ attendance, marks }: { attendance: AttendanceCourse[]; ma
       <div className="section-header">
         <span className="section-title">Theory</span>
       </div>
+      {theoryRows.length === 0 && practicalRows.length === 0 ? (
+        <div className="course-list course-list-empty">
+          <div className="course-empty-title">No marks yet</div>
+          <div className="course-empty-sub">
+            Internal marks appear here once Academia publishes them or the Student Portal is connected. Missing is not zero.
+          </div>
+        </div>
+      ) : (
       <div className="course-list">
         {theoryRows.map(renderRow)}
       </div>
+      )}
 
       <div className="section-header">
         <span className="section-title">Practical</span>
