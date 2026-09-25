@@ -6006,6 +6006,17 @@ p.login-title-big,
     background: linear-gradient(135deg, rgba(127, 167, 255, 0.04) 0%, #111111 100%);
   }
 
+  /* Desktop already shows Attendance / At Risk in the stat cards above, so the
+     ring row keeps only the donut — the per-course pills below carry detail. */
+  .home-desktop-right .att-ring-stats-row {
+    display: none;
+  }
+
+  .home-desktop-right .att-ring-row {
+    justify-content: center;
+    padding: 6px 0;
+  }
+
   .home-stat-label {
     font-size: 10.5px;
     font-weight: 700;
