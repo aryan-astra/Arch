@@ -17,6 +17,8 @@ const portal = require('../portal.cjs') as {
     randomDelimiter: string
   }
   domainProof: (hostname: string) => string
+  pageNonce: (html: string) => string
+  domainProofHeader: (nonce: string, hostname: string) => string | null
   captchaImgUrl: (html: string) => string | null
   looksLikeLoginPage: (html: string) => boolean
   looksInvalidCredentials: (html: string) => boolean
@@ -28,6 +30,7 @@ const LOGIN_HTML = `<html><body><form id="login_form" action="/srmiststudentport
 <input type="password" name="password" placeholder="Password">
 <input type="text" id="ph_abc123" name="ph_abc123" tabindex="-1" autocomplete="off">
 <input type="text" name="captcha" placeholder="Captcha" maxlength="8">
+<input type="hidden" id="fpNonce" value="6cccb57d-d9b1-40f4-9631-238942895096"/>
 <input type="hidden" name="fpPayload" id="fpPayload" />
 <input type="hidden" name="fpToken" id="fpToken"/>
 <input type="hidden" id="recaptchaToken" name="recaptchaToken" />
@@ -88,6 +91,16 @@ describe('portal login helpers', () => {
   it('builds the reversed-host domain proof like the page script', () => {
     const expected = Buffer.from('sp.srmist.edu.in'.split('').reverse().join('')).toString('base64')
     expect(portal.domainProof('sp.srmist.edu.in')).toBe(expected)
+  })
+
+  it('reads the page nonce and builds the image proof header', () => {
+    expect(portal.pageNonce(LOGIN_HTML)).toBe('6cccb57d-d9b1-40f4-9631-238942895096')
+    expect(portal.pageNonce('<html></html>')).toBe('')
+    const header = portal.domainProofHeader('6cccb57d-d9b1-40f4-9631-238942895096', 'sp.srmist.edu.in')
+    expect(header).toBe(
+      Buffer.from('6cccb57d-d9b1-40f4-9631-238942895096:sp.srmist.edu.in').toString('base64'),
+    )
+    expect(portal.domainProofHeader('', 'sp.srmist.edu.in')).toBeNull()
   })
 
   it('resolves the captcha image from its data-src attribute', () => {
