@@ -1,16 +1,18 @@
 'use strict'
 
 /**
- * Student Portal session layer (user-assisted CAPTCHA, never automated).
+ * Student Portal session layer (seamless CAPTCHA auto-entry).
  *
  * Flow:
- *  1. POST /portal/session/start { username } → { attemptId, captchaPng, mime }
- *     Server GETs the login page with a fresh cookie jar, extracts the
- *     captcha image URL, downloads the bytes, and holds the jar under a
- *     short-lived attempt id. No password is collected at this step.
- *  2. User reads the image and submits text:
- *     POST /portal/session/submit { attemptId, username, password, captchaText }
- *     Server POSTs LoginServlet with the DYNAMICALLY parsed field names.
+ *  1. POST /portal/session/start { username } → { attemptId, captchaPng, mime,
+ *     captchaText } — Server GETs the login page with a fresh cookie jar,
+ *     downloads the captcha image, solves it locally (OCR), and binds the
+ *     solved text to the attempt (username + jar). The solved text rides back
+ *     in captchaText so the client prefills — login is username + password.
+ *     No password is collected at this step.
+ *  2. POST /portal/session/submit { attemptId, username, password, captchaText }
+ *     Server POSTs LoginServlet with the DYNAMICALLY parsed field names,
+ *     using the bound solve (or a user-corrected value) as the captcha.
  *     Success = landing off LoginServlet without the Invalid-credentials
  *     alert. The password is used once and never stored.
  *  3. Authenticated fetches use the stored JSESSIONID jar:
@@ -21,9 +23,8 @@
  *     Responses are raw upstream HTML for the frontend's tested parsers.
  *
  * Expiry: a portal response that looks like the login page means the session
- * died → 401 portal_session_expired so the UI can re-prompt (re-auth only
- * where no new CAPTCHA is needed is impossible here — every portal login
- * needs a CAPTCHA, so expiry always routes back through step 1).
+ * died → 401 portal_session_expired so the UI can re-prompt through step 1
+ * (every portal login needs a captcha; the next start() re-solves it).
  */
 
 const crypto = require('crypto')
@@ -37,6 +38,11 @@ const INNER_URL = `${PORTAL_BASE}/students/report/studentInternalMarkDetailsInne
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36'
 const ATTEMPT_TTL_MS = 10 * 60 * 1000
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000
+// Observed captcha shape: exactly 6 glyphs. A confident solve must agree
+// across both OCR models AND hit this length; otherwise start() re-generates
+// the image (up to this many generations) before settling for the last read.
+const CAPTCHA_TEXT_LENGTH = 6
+const CAPTCHA_MAX_GENERATIONS = 3
 
 function rid() {
   return crypto.randomBytes(16).toString('hex')
@@ -206,6 +212,105 @@ function shellHiddenValue(html, id) {
   return byName ? byName[1] : ''
 }
 
+// --- Captcha auto-entry ---------------------------------------------------
+// The login page does NOT embed the real captcha answer (SECURE_CONFIG
+// .captchaText feeds only a phishing-warning SVG), so the image itself is
+// solved locally when it is generated and the result is bound to the attempt
+// — i.e. to that username's login attempt — exactly like a human read.
+// Live captcha: 6 glyphs of mixed-case letters + digits, noise dots and a
+// couple of strikethrough lines. The reader is ddddocr (bundled CRNN): both
+// of its bundled models read every image and are cross-checked. Measured on
+// the live captcha set the two models read identically (4/5 reads are
+// glyph-perfect but lowercased — ddddocr is case-unreliable), so the
+// binding confidence signal is the glyph count: a confident solve is an
+// agreement at exactly CAPTCHA_TEXT_LENGTH glyphs, anything else re-
+// generates the image (SCaptchaServlet mints a new one per request; ts is
+// the cache-buster the page's own scripts use) and re-reads, up to
+// CAPTCHA_MAX_GENERATIONS. The client prefills but stays editable, and a
+// rejected login re-prompts start() with a fresh captcha anyway.
+// OCR is optional: if the dependency is unavailable, start() returns an
+// empty captchaText and the manual-entry UI still works.
+function loadDdddOcr() {
+  try {
+    return require('ddddocr-node')
+  } catch {
+    return null
+  }
+}
+
+// 1×1 PNG: warms both models (image decode + ONNX session) during the login
+// page round-trip so the first real solve pays no load cost.
+const WARMUP_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+)
+
+let ocrEnginePromise = null
+
+function getOcrEngine() {
+  if (!ocrEnginePromise) {
+    const ddddocr = loadDdddOcr()
+    if (!ddddocr) return null
+    ocrEnginePromise = (async () => {
+      const primary = new ddddocr.DdddOcr()
+      const beta = new ddddocr.DdddOcr().setOcrMode(ddddocr.MODEL_TYPE.OCR_BETA)
+      // Warm both models (image decode + ONNX session) so the first real
+      // solve pays no load cost; both then run in parallel per image.
+      await Promise.all([
+        primary.classification(WARMUP_PNG),
+        beta.classification(WARMUP_PNG),
+      ])
+      return { primary, beta }
+    })()
+    ocrEnginePromise.catch(() => {
+      ocrEnginePromise = null
+    })
+  }
+  return ocrEnginePromise
+}
+
+// Merge the two model reads of ONE image into a single solve decision:
+//   agreed    — both models read the same glyph skeleton case-insensitively
+//               (the beta read wins the tie)
+//   confident — agreed AND the observed 6-glyph length → stop re-generating
+//               and prefill; anything less keeps the retry loop going
+// Returns null when neither model produced a usable read.
+function mergeCaptchaReads(primaryText, betaText) {
+  const clean = (s) => String(s || '').replace(/[^A-Za-z0-9]/g, '')
+  const primary = clean(primaryText)
+  const beta = clean(betaText)
+  if (!primary && !beta) return null
+  const agreed = primary.length > 0 && primary.toLowerCase() === beta.toLowerCase()
+  const text = agreed ? beta : (beta.length >= primary.length ? beta : primary)
+  return { text, confident: agreed && text.length === CAPTCHA_TEXT_LENGTH, agreed }
+}
+
+async function solveCaptcha(pngBuf) {
+  try {
+    const engine = await getOcrEngine()
+    if (!engine) return null
+    const [primary, beta] = await Promise.all([
+      engine.primary.classification(pngBuf),
+      engine.beta.classification(pngBuf),
+    ])
+    return mergeCaptchaReads(primary, beta)
+  } catch {
+    return null
+  }
+}
+
+// ts is the page scripts' cache-buster: bumping it asks SCaptchaServlet for a
+// NEW image (and rebinds the session's expected text to that generation).
+function withFreshCaptchaTs(imgUrl) {
+  try {
+    const url = new URL(imgUrl)
+    url.searchParams.set('ts', String(Date.now()))
+    return url.toString()
+  } catch {
+    return imgUrl
+  }
+}
+
 async function fetchText(url, options, jar) {
   const headers = { ...(options.headers || {}) }
   if (jar && jar.size > 0) headers.Cookie = cookieHeader(jar)
@@ -283,6 +388,9 @@ function createPortalLayer(deps = {}) {
       throw err
     }
     const jar = new Map()
+    // Warm the OCR models while the login page downloads (first-ever start
+    // pays the decode/ONNX load inside the same window as the round-trip).
+    getOcrEngine()?.catch(() => {})
     const { resp, text } = await fetchText(LOGIN_PAGE, { headers: { 'User-Agent': UA } }, jar)
     if (resp.status >= 400) {
       const err = new Error(`Portal login page unavailable (HTTP ${resp.status})`)
@@ -309,19 +417,44 @@ function createPortalLayer(deps = {}) {
     }
     const proof = domainProofHeader(pageNonce(text), 'sp.srmist.edu.in')
     if (proof) imgHeaders['X-Domain-Proof'] = proof
-    const imgResp = await fetch(imgUrl, { headers: imgHeaders, redirect: 'manual' });
-    parseSetCookies(imgResp.headers, jar);
-    if (imgResp.status >= 400) {
-      const err = new Error('CAPTCHA download failed')
-      err.status = 502
-      err.reason = 'captcha_download_failed'
-      throw err
+    let bytes = null
+    let mime = ''
+    let solved = null
+    // Re-generate while the two model reads disagree or the glyph count is
+    // off; a confident read (or an unavailable OCR — no point retrying a
+    // missing dependency) stops early. Every generation supersedes the last:
+    // SCaptchaServlet mints a NEW image per request (ts is the cache-buster
+    // the page's own scripts use) and binds its text to this session, so the
+    // stored bytes/solve are always the final generation.
+    for (let gen = 0; gen < CAPTCHA_MAX_GENERATIONS; gen++) {
+      const genUrl = gen === 0 ? imgUrl : withFreshCaptchaTs(imgUrl)
+      const imgResp = await fetch(genUrl, { headers: imgHeaders, redirect: 'manual' })
+      parseSetCookies(imgResp.headers, jar)
+      if (imgResp.status >= 400) {
+        const err = new Error('CAPTCHA download failed')
+        err.status = 502
+        err.reason = 'captcha_download_failed'
+        throw err
+      }
+      bytes = Buffer.from(await imgResp.arrayBuffer())
+      mime = (imgResp.headers.get('content-type') || 'image/jpeg').split(';')[0]
+      solved = await solveCaptcha(bytes)
+      if (!solved || solved.confident) break
     }
-    const bytes = Buffer.from(await imgResp.arrayBuffer())
-    const mime = (imgResp.headers.get('content-type') || 'image/jpeg').split(';')[0]
+    const secure = secureConfig(text)
     const attemptId = rid()
-    attempts.set(attemptId, { jar, loginHtml: text, secure: secureConfig(text), createdAt: Date.now(), username: clean })
-    return { attemptId, captchaPng: bytes.toString('base64'), mime }
+    attempts.set(attemptId, {
+      jar,
+      loginHtml: text,
+      secure,
+      createdAt: Date.now(),
+      username: clean,
+      solvedCaptcha: solved ? solved.text : '',
+    })
+    // captchaText = the local solve of THIS image, bound to this attempt, so
+    // the client prefills and login is username + password. Empty string when
+    // OCR is unavailable → the manual-entry flow still works.
+    return { attemptId, captchaPng: bytes.toString('base64'), mime, captchaText: solved ? solved.text : '' }
   }
 
   async function submit(attemptId, username, password, captchaText, signals) {
@@ -333,7 +466,11 @@ function createPortalLayer(deps = {}) {
       err.reason = 'attempt_expired'
       throw err
     }
-    if (!password || !captchaText) {
+    // Captcha binding: the solve captured at start() belongs to this attempt
+    // (username + jar). A non-empty client value wins so the user can correct
+    // a bad OCR read; otherwise the bound solve is used as-is.
+    const effectiveCaptcha = String(captchaText || '').trim() || String(attempt.solvedCaptcha || '')
+    if (!password || !effectiveCaptcha) {
       const err = new Error('Password and CAPTCHA text required')
       err.status = 400
       err.reason = 'missing_fields'
@@ -369,7 +506,7 @@ function createPortalLayer(deps = {}) {
       if (key === userField || key === passField || key === captchaField) continue
       body.set(key, value ?? '')
     }
-    body.set(captchaField, String(captchaText))
+    body.set(captchaField, effectiveCaptcha)
     for (const [key, value] of Object.entries(fields.hidden)) {
       if (key === 'recaptchaToken') continue
       body.set(key, value ?? '')
@@ -750,4 +887,6 @@ module.exports = {
   looksInvalidCredentials,
   funShowTarget,
   shellHiddenValue,
+  mergeCaptchaReads,
+  withFreshCaptchaTs,
 }

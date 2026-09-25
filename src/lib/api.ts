@@ -1781,6 +1781,8 @@ export interface PortalCaptcha {
   attemptId: string
   captchaPng: string
   mime: string
+  /** Local OCR solve of this image (bound server-side to the attempt). Empty when OCR is unavailable → user types it. */
+  captchaText?: string
 }
 
 export async function startPortalSession(username: string): Promise<PortalCaptcha> {
