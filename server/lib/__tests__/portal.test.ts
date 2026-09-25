@@ -22,6 +22,8 @@ const portal = require('../portal.cjs') as {
   captchaImgUrl: (html: string) => string | null
   looksLikeLoginPage: (html: string) => boolean
   looksInvalidCredentials: (html: string) => boolean
+  funShowTarget: (html: string) => { iden: string; path: string } | null
+  shellHiddenValue: (html: string, id: string) => string
 }
 
 // Sanitized shape of the live login page (field names/values fictitious).
@@ -107,5 +109,32 @@ describe('portal login helpers', () => {
     expect(portal.captchaImgUrl(LOGIN_HTML)).toBe(
       'https://sp.srmist.edu.in/srmiststudentportal/SCaptchaServlet?ts=1&token=abc',
     )
+  })
+
+  it('prefers the SECURE_CONFIG nonce for X-Domain-Proof (live capture shape)', () => {
+    // Live page: object-literal nonce is what the page's own captcha XHR uses;
+    // the fpNonce input is a DIFFERENT uuid and must not win.
+    const live = `<script>window.SECURE_CONFIG = { hiddenDomain: 'x', nonce: 'd3a77cae-38ba-406c-8b33-05aca253c8ff' };</script>
+      <input type="hidden" id="fpNonce" value="d8a6ed7c-2657-49a5-bbd5-e163c304711e"/>`
+    expect(portal.pageNonce(live)).toBe('d3a77cae-38ba-406c-8b33-05aca253c8ff')
+    expect(portal.pageNonce(LOGIN_HTML)).toBe('6cccb57d-d9b1-40f4-9631-238942895096')
+  })
+
+  it('discovers the shell content loader (funShow) and its hidden inputs', () => {
+    const shell = `$("#hidchkHostelOpen").val(''); funShow(9, '../../students/report/studentAttendanceDetails.jsp'); });
+      <input type="hidden" id="hdnFormDetails" name="hdnFormDetails" value="1">
+      <input type="hidden" name="csrfPreventionSalt" id="csrfPreventionSalt" value=""/>`
+    expect(portal.funShowTarget(shell)).toEqual({
+      iden: '9',
+      path: '../../students/report/studentAttendanceDetails.jsp',
+    })
+    expect(portal.shellHiddenValue(shell, 'hdnFormDetails')).toBe('1')
+    expect(portal.shellHiddenValue(shell, 'csrfPreventionSalt')).toBe('')
+    expect(portal.funShowTarget('<div>plain page, no loader</div>')).toBeNull()
+    // Only same-directory report paths are accepted by the caller's allowlist.
+    expect(portal.funShowTarget(`funShow(3, 'https://evil.example/x.jsp')`)).toEqual({
+      iden: '3',
+      path: 'https://evil.example/x.jsp',
+    })
   })
 })
