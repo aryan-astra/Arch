@@ -1,8 +1,9 @@
 // API client — fetches real data from academia.srmist.edu.in via Vite proxy
 // Proxy strips /api prefix and forwards to the target with session cookies
 
-import { BATCH2_TIMETABLE, SLOT_TIMES, ATTENDANCE } from '../data/real-data'
+import { SLOT_TIMES } from '../data/real-data'
 import type { AttendanceCourse, InternalMark, StudentInfo } from '../data/real-data'
+import { extractPortalHiddenFields, extractPortalTemplateOptions, extractPortalReportTarget } from './adapters/portalParse'
 
 export interface LiveAttendanceResult {
   student: StudentInfo
@@ -721,55 +722,100 @@ function parseTimetableProfilePage(html: string): Partial<StudentInfo> {
 type TimetableCourseMetadata = {
   creditsByCode: Record<string, number>
   slotByCourseKey: Record<string, string>
+  courses: RegisteredCourse[]
+}
+
+// A course the student is registered for, as published on the SRM timetable
+// page. This is the course list that must exist even when attendance is
+// unavailable — a course never depends on attendance data.
+export interface RegisteredCourse {
+  code: string
+  title: string
+  type: 'Theory' | 'Practical'
+  faculty: string
+  slot: string
+  room: string
+  credit: number
+  category: string
+  academicYear: string
+}
+
+function findCourseTable(doc: Document): HTMLTableElement | null {
+  const preferred = doc.querySelector('table.course_tbl')
+  if (preferred) return preferred as HTMLTableElement
+  // Structural fallback: any table whose header row names the academic columns.
+  for (const table of Array.from(doc.querySelectorAll('table'))) {
+    const header = Array.from(table.querySelectorAll('tr')[0]?.querySelectorAll('th, td') ?? [])
+      .map(cell => normalizeHeaderText(cell.textContent ?? ''))
+    if (header.includes('course code') && header.includes('slot')) return table as HTMLTableElement
+  }
+  return null
 }
 
 function parseTimetableCourseMetadata(html: string): TimetableCourseMetadata {
   const innerHtml = extractInnerHtml(html)
   const creditsByCode: Record<string, number> = {}
   const slotByCourseKey: Record<string, string> = {}
+  const courses: RegisteredCourse[] = []
   const parser = new DOMParser()
   const doc = parser.parseFromString(innerHtml, 'text/html')
-  const courseTable = doc.querySelector('table.course_tbl')
+  const courseTable = findCourseTable(doc)
   if (!courseTable) {
-    return { creditsByCode, slotByCourseKey }
+    return { creditsByCode, slotByCourseKey, courses }
   }
 
-  const cells = Array.from(courseTable.querySelectorAll('td'))
-    .map((cell) => cell.textContent?.replace(/\s+/g, ' ').trim() ?? '')
+  const headerCells = Array.from(courseTable.querySelectorAll('tr')[0]?.querySelectorAll('th, td') ?? [])
+  const headerIndex = new Map<string, number>()
+  headerCells.forEach((cell, idx) => {
+    const key = normalizeHeaderText(cell.textContent ?? '')
+    if (key && !headerIndex.has(key)) headerIndex.set(key, idx)
+  })
 
-  const headerStart = cells.findIndex((value) => /^s\.?\s*no$/i.test(value))
-  if (headerStart < 0) {
-    return { creditsByCode, slotByCourseKey }
+  const column = (row: Element[], name: string): string => {
+    const idx = headerIndex.get(name)
+    if (idx === undefined) return ''
+    return (row[idx]?.textContent ?? '').replace(/\s+/g, ' ').trim()
   }
 
-  const columnCount = 11
-  for (let idx = headerStart + columnCount; idx + columnCount - 1 < cells.length;) {
-    const serial = cells[idx] ?? ''
-    if (!/^\d+$/.test(serial)) {
-      idx += 1
-      continue
-    }
+  for (const row of Array.from(courseTable.querySelectorAll('tr')).slice(1)) {
+    const cells = Array.from(row.querySelectorAll('td'))
+    if (cells.length === 0) continue
+    const serial = column(cells, 's.no')
+    const code = column(cells, 'course code').toUpperCase()
+    if (!code || (serial !== '' && !/^\d+$/.test(serial))) continue
 
-    const code = (cells[idx + 1] ?? '').trim().toUpperCase()
-    const credit = parseFloat((cells[idx + 3] ?? '').trim())
-    const courseTypeRaw = (cells[idx + 6] ?? '').trim()
-    const slotRaw = (cells[idx + 8] ?? '').trim()
+    const title = column(cells, 'course title')
+    const creditRaw = column(cells, 'credit')
+    const credit = Number.parseFloat(creditRaw)
+    const courseTypeRaw = column(cells, 'course type')
+    const category = column(cells, 'category')
+    const faculty = column(cells, 'faculty name')
+    const slotRaw = column(cells, 'slot')
+    const room = column(cells, 'room no.')
+    const academicYear = column(cells, 'academic year')
     const slotTokens = extractSlotTokens(slotRaw)
 
-    if (code && Number.isFinite(credit)) {
-      creditsByCode[code] = credit
-    }
-    if (code && slotTokens.length > 0) {
-      const inferredType: AttendanceCourse['type'] =
+    if (Number.isFinite(credit)) creditsByCode[code] = credit
+    if (slotTokens.length > 0) {
+      const inferredType: RegisteredCourse['type'] =
         /\bpractical\b/i.test(courseTypeRaw) || slotTokens.some((token) => /^P\d+$/.test(token) || /^L\d+$/.test(token))
           ? 'Practical'
           : 'Theory'
       slotByCourseKey[`${code}|${inferredType}`] = slotTokens.join('-')
+      courses.push({
+        code,
+        title,
+        type: inferredType,
+        faculty,
+        slot: slotRaw,
+        room,
+        credit: Number.isFinite(credit) ? credit : 0,
+        category,
+        academicYear,
+      })
     }
-
-    idx += columnCount
   }
-  return { creditsByCode, slotByCourseKey }
+  return { creditsByCode, slotByCourseKey, courses }
 }
 
 export interface TimetableProfileCredits {
@@ -777,6 +823,7 @@ export interface TimetableProfileCredits {
   creditsByCode: Record<string, number>
   slotByCourseKey: Record<string, string>
   timetableByDay: Record<number, string[]>
+  registeredCourses: RegisteredCourse[]
 }
 
 function normalizeSlotToken(raw: string): string {
@@ -816,29 +863,74 @@ function parseTimetableByDayFromHtml(html: string): Record<number, string[]> {
   return byDay
 }
 
-async function fetchUnifiedTimetableByBatch(batch: number, token: string): Promise<Record<number, string[]>> {
-  const candidates = batch === 1
-    ? [
-      'Unified_Time_Table_2025_Batch_1',
-      'Unified_Time_Table_2025_batch_1',
-      'Unified_Time_Table_2024_Batch_1',
-      'Unified_Time_Table_2024_batch_1',
-      'Unified_Time_Table_Batch_1',
-      'Unified_Time_Table_batch_1',
-    ]
+// ── Live menu discovery ────────────────────────────────────────────────────────
+// SRM renames its pages between semesters (the timetable page is literally
+// still called "My_Time_Table_2023_24" in AY 2026-27). The student's own menu
+// is the only reliable source, so page names are discovered, not hardcoded.
+export interface SrmMenu {
+  pages: string[]
+  forms: string[]
+  reports: string[]
+}
+
+let menuCache: { at: number; menu: SrmMenu } | null = null
+const MENU_TTL_MS = 30 * 60 * 1000
+
+function pickPageByPattern(menu: SrmMenu, patterns: RegExp[]): string[] {
+  return menu.pages.filter((page) => patterns.some((pattern) => pattern.test(page)))
+}
+
+export async function fetchSrmMenu(force = false): Promise<SrmMenu> {
+  if (!force && menuCache && Date.now() - menuCache.at < MENU_TTL_MS) return menuCache.menu
+  const token = getSessionToken()
+  if (!token) throw new Error('Not authenticated')
+  const resp = await fetch('/auth/menu', { headers: { Accept: 'application/json', 'X-Session-Token': token } })
+  await throwIfUnauthorized(resp)
+  if (!resp.ok) throw new Error(`Server error: HTTP ${resp.status}`)
+  const body = (await resp.json()) as Partial<SrmMenu> & { ok?: boolean }
+  if (!body.ok) throw new Error('Menu discovery returned no data')
+  const menu: SrmMenu = {
+    pages: Array.isArray(body.pages) ? body.pages : [],
+    forms: Array.isArray(body.forms) ? body.forms : [],
+    reports: Array.isArray(body.reports) ? body.reports : [],
+  }
+  menuCache = { at: Date.now(), menu }
+  return menu
+}
+
+export function timetablePageNamesFromMenu(menu: SrmMenu, batch: number | null): { profile: string | null; unified: string[] } {
+  const unifiedPatterns = batch === 1
+    ? [/^Unified_Time_Table.*Batch_?1$/i, /^Unified_Time_Table.*batch_?1$/i, /^Unified_Time_Table_?Batch_?1$/i]
     : batch === 2
-      ? [
-        'Unified_Time_Table_2025_batch_2',
-        'Unified_Time_Table_2025_Batch_2',
-        'Unified_Time_Table_2024_Batch_2',
-        'Unified_Time_Table_2024_batch_2',
-        'Unified_Time_Table_Batch_2',
-        'Unified_Time_Table_batch_2',
-      ]
-      : []
+      ? [/^Unified_Time_Table.*Batch_?2$/i, /^Unified_Time_Table.*batch_?2$/i, /^Unified_Time_Table_?Batch_?2$/i]
+      : [/^Unified_Time_Table/i]
+  const unified = pickPageByPattern(menu, unifiedPatterns)
+  const profile = pickPageByPattern(menu, [/^My_Time_Table/i])[0] ?? null
+  return { profile, unified }
+}
+
+export function plannerPageNamesFromMenu(menu: SrmMenu, semester: 'odd' | 'even'): string[] {
+  const pages = pickPageByPattern(menu, [/^Academic_Planner/i])
+  const matching = pages.filter((page) => new RegExp(`_(ODD|EVEN)$`, 'i').test(page) && page.toUpperCase().includes(semester.toUpperCase()))
+  return matching.length > 0 ? matching : pages
+}
+
+export function circularPageNamesFromMenu(menu: SrmMenu): string[] {
+  return pickPageByPattern(menu, [/^Circular/i])
+}
+
+async function fetchUnifiedTimetableByBatch(batch: number, token: string): Promise<Record<number, string[]>> {
+  let candidates: string[] = []
+  try {
+    const menu = await fetchSrmMenu()
+    candidates = timetablePageNamesFromMenu(menu, batch).unified
+  } catch {
+    candidates = []
+  }
+  if (candidates.length === 0) return {}
 
   for (const page of candidates) {
-    const resp = await fetch(`/proxy/page/${page}`, {
+    const resp = await fetch(`/proxy/page/${encodeURIComponent(page)}`, {
       headers: { 'Accept': 'text/html,application/xhtml+xml', 'X-Session-Token': token },
     })
     await throwIfUnauthorized(resp)
@@ -854,7 +946,16 @@ async function fetchUnifiedTimetableByBatch(batch: number, token: string): Promi
 export async function fetchTimetableProfileAndCredits(): Promise<TimetableProfileCredits> {
   const token = getSessionToken()
   if (!token) throw new Error('Not authenticated')
-  const resp = await fetch('/proxy/page/My_Time_Table_2023_24', {
+
+  let profilePage: string | null = null
+  try {
+    profilePage = timetablePageNamesFromMenu(await fetchSrmMenu(), null).profile
+  } catch {
+    profilePage = null
+  }
+  if (!profilePage) throw new Error('SRM menu did not expose a timetable page')
+
+  const resp = await fetch(`/proxy/page/${encodeURIComponent(profilePage)}`, {
     headers: { 'Accept': 'text/html,application/xhtml+xml', 'X-Session-Token': token },
   })
   await throwIfUnauthorized(resp)
@@ -870,23 +971,12 @@ export async function fetchTimetableProfileAndCredits(): Promise<TimetableProfil
     if (Object.keys(unified).length >= 3) timetableByDay = unified
   }
 
-  if (Object.keys(timetableByDay).length < 3) {
-    timetableByDay = profilePatch.batch === 2
-      ? {
-        1: [...(BATCH2_TIMETABLE[1] ?? [])],
-        2: [...(BATCH2_TIMETABLE[2] ?? [])],
-        3: [...(BATCH2_TIMETABLE[3] ?? [])],
-        4: [...(BATCH2_TIMETABLE[4] ?? [])],
-        5: [...(BATCH2_TIMETABLE[5] ?? [])],
-      }
-      : {}
-  }
-
   return {
     profilePatch,
     creditsByCode: metadata.creditsByCode,
     slotByCourseKey: metadata.slotByCourseKey,
     timetableByDay,
+    registeredCourses: metadata.courses,
   }
 }
 
@@ -1105,21 +1195,33 @@ export async function fetchStudentPhotoUrl(): Promise<string | null> {
 export type { AttendanceCourse, InternalMark, StudentInfo }
 
 // Get today's classes based on day order — returns empty if no valid day order
+// Minimal course shape the timetable needs. Both live attendance rows and
+// registered-course rows (timetable page) satisfy it, so a course can exist
+// with no attendance data at all.
+export interface TimetableCourseRef {
+  code: string
+  title: string
+  type: 'Theory' | 'Practical'
+  faculty: string
+  slot: string
+  room: string
+}
+
 export function getTodayClasses(
   dayOrder: number | null,
-  liveAttendance?: AttendanceCourse[],
-  timetableByDay: Record<number, string[]> = BATCH2_TIMETABLE
+  courses: TimetableCourseRef[] = [],
+  timetableByDay: Record<number, string[]> = {}
 ): Array<{
   period: number
   timeSlot: string
   slot: string
-  course: AttendanceCourse | null
+  course: TimetableCourseRef | null
 }> {
   if (typeof dayOrder !== 'number' || !Number.isInteger(dayOrder) || dayOrder < 1 || dayOrder > 5) {
     return []
   }
   const slots = timetableByDay[dayOrder] ?? []
-  const courseList = (liveAttendance && liveAttendance.length > 0) ? liveAttendance : ATTENDANCE
+  const courseList = courses
 
   const toCourseSlotTokens = (slotValue: string): string[] => (
     extractSlotTokens(slotValue)
@@ -1165,12 +1267,12 @@ export function getTodayClasses(
 
 // Get schedule for all 5 day orders
 export function getFullSchedule(
-  liveAttendance?: AttendanceCourse[],
-  timetableByDay: Record<number, string[]> = BATCH2_TIMETABLE
+  courses: TimetableCourseRef[] = [],
+  timetableByDay: Record<number, string[]> = {}
 ): Record<number, ReturnType<typeof getTodayClasses>> {
   const result: Record<number, ReturnType<typeof getTodayClasses>> = {}
   for (let d = 1; d <= 5; d++) {
-    result[d] = getTodayClasses(d, liveAttendance, timetableByDay).filter(p => p.course !== null)
+    result[d] = getTodayClasses(d, courses, timetableByDay).filter(p => p.course !== null)
   }
   return result
 }
@@ -1414,7 +1516,7 @@ export async function validateSession(): Promise<{ valid: boolean; email?: strin
   }
 }
 
-export { BATCH2_TIMETABLE, SLOT_TIMES }
+export { SLOT_TIMES }
 
 // ── Local Arch API (/api/*, community/resources/analytics) ─────────────────
 // Same X-Session-Token auth as /proxy. All payloads are canonical Arch shapes;
@@ -1618,29 +1720,51 @@ export function trackLocalEvent(name: string, payload?: Record<string, unknown>)
 
 // ── Student Portal session (user-assisted CAPTCHA) ─────────────────────────
 // Portal auth is independent from Academia auth. The password is used once at
-// submit and never stored; only the portal token persists (sessionStorage).
-// Backend returns raw upstream HTML; parsing uses the tested portalParse
-// functions so JSP shapes never leak into components.
+// submit and never stored; only the opaque portal token persists, scoped to the
+// signed-in Arch identity so one CAPTCHA unlocks the portal for the whole
+// session (SRM asks for a CAPTCHA on every login — not on every report read).
+const PORTAL_TOKEN_PREFIX = 'arch.portalToken.'
 
-const PORTAL_TOKEN_KEY = 'arch.portalToken'
+// The signed-in Arch identity owns the portal session. One identity at a time
+// (Arch supports exactly one SRM student identity per account).
+let portalIdentity: string | null = null
 
-export function getPortalToken(): string | null {
+export function setPortalIdentity(email: string | null): void {
+  const next = email && email.trim() ? email.trim().toLowerCase() : null
+  if (next === portalIdentity) return
+  portalIdentity = next
+}
+
+function portalTokenKey(email: string | null): string {
+  return `${PORTAL_TOKEN_PREFIX}${encodeURIComponent((email ?? portalIdentity ?? '').trim().toLowerCase())}`
+}
+
+export function getPortalToken(email?: string | null): string | null {
   try {
-    return sessionStorage.getItem(PORTAL_TOKEN_KEY)
+    return localStorage.getItem(portalTokenKey(email ?? null))
   } catch {
     return null
   }
 }
 
-function setPortalToken(token: string | null): void {
+function setPortalToken(token: string | null, email?: string | null): void {
   try {
-    if (token) sessionStorage.setItem(PORTAL_TOKEN_KEY, token)
-    else sessionStorage.removeItem(PORTAL_TOKEN_KEY)
+    const key = portalTokenKey(email ?? null)
+    if (token) localStorage.setItem(key, token)
+    else localStorage.removeItem(key)
   } catch { /* ignore */ }
 }
 
-export function clearPortalToken(): void {
-  setPortalToken(null)
+export function clearPortalToken(email?: string | null): void {
+  try {
+    if (email) {
+      localStorage.removeItem(portalTokenKey(email))
+      return
+    }
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(PORTAL_TOKEN_PREFIX)) localStorage.removeItem(key)
+    }
+  } catch { /* ignore */ }
 }
 
 export interface PortalCaptcha {
@@ -1671,11 +1795,12 @@ export async function submitPortalSession(
   username: string,
   password: string,
   captchaText: string,
+  signals?: { timeElapsedSec: number; interactCount: number; telemetry: string },
 ): Promise<string> {
   const resp = await fetch('/portal/session/submit', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ attemptId, username, password, captchaText }),
+    body: JSON.stringify({ attemptId, username, password, captchaText, ...signals }),
   })
   if (!resp.ok) {
     let detail = `Portal login failed: HTTP ${resp.status}`
@@ -1687,6 +1812,8 @@ export async function submitPortalSession(
   }
   const body = (await resp.json()) as { portalToken?: string }
   if (!body.portalToken) throw new Error('Portal login failed: no session issued')
+  // Stored under the signed-in Arch identity (set at login), never the raw
+  // request username, so reads and writes always hit the same scoped key.
   setPortalToken(body.portalToken)
   return body.portalToken
 }
@@ -1704,19 +1831,30 @@ async function portalPost(path: string, payload: Record<string, unknown>): Promi
     body: JSON.stringify(payload),
   })
   if (resp.status === 401) {
-    setPortalToken(null)
+    setPortalToken(null, portalIdentity)
     throw new Error('Portal session expired — reconnect [portal_session_expired]')
   }
   if (!resp.ok) throw new Error(`Portal request failed: HTTP ${resp.status}`)
   return (await resp.json()) as { html: string; retrievedAt: string }
 }
 
-/** Menu navigation: attendance=9, marks=13, grades=8, course-status=84. */
+/**
+ * Menu navigation ids observed live in the student's own menu (Sep 2026).
+ * These are portal protocol constants; every academic payload still comes from
+ * the parsed response body, never from these ids.
+ */
 export const PORTAL_FORM = {
-  ATTENDANCE: 9,
-  MARKS: 13,
+  DASHBOARD: 1,
+  NOTICE_BOARD: 5,
   GRADES: 8,
+  ATTENDANCE: 9,
+  TIMETABLE: 10,
+  MARKS: 13,
+  EXAM_PROVISIONAL: 24,
   COURSE_STATUS: 84,
+  EXAM_TIME_TABLE: 126,
+  ACADEMIC_CALENDAR: 129,
+  COURSE_REGISTRATION: 142,
 } as const
 
 export function fetchPortalReport(formId: number): Promise<{ html: string; retrievedAt: string }> {
@@ -1725,4 +1863,26 @@ export function fetchPortalReport(formId: number): Promise<{ html: string; retri
 
 export function fetchPortalInner(subjectId: string): Promise<{ html: string; retrievedAt: string }> {
   return portalPost('/portal/inner', { subjectId })
+}
+
+/**
+ * Two-step portal reports (e.g. the academic calendar) need a form page first to
+ * read its hidden fields and template options, then an inner report POST whose
+ * target URL is declared inside that page. Both the path and the parameters are
+ * taken from the response, never hardcoded.
+ */
+export async function fetchPortalReportSequence(
+  formId: number,
+  select: (form: { hidden: Record<string, string>; templates: Array<{ id: string; label: string; fromDate: string; toDate: string }>; target: string | null }) => { path: string; params: Record<string, string> } | null,
+): Promise<{ html: string; retrievedAt: string; formHtml: string }> {
+  const first = await fetchPortalReport(formId)
+  const hidden = extractPortalHiddenFields(first.html)
+  const templates = extractPortalTemplateOptions(first.html)
+  const target = extractPortalReportTarget(first.html)
+  const next = select({ hidden, templates, target })
+  if (!next) {
+    return { html: first.html, retrievedAt: first.retrievedAt, formHtml: first.html }
+  }
+  const second = await portalPost('/portal/report/raw', { path: next.path, params: next.params })
+  return { html: second.html, retrievedAt: second.retrievedAt, formHtml: first.html }
 }
