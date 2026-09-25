@@ -76,6 +76,25 @@ function domainProof(hostname) {
   return Buffer.from(String(hostname || '').split('').reverse().join('')).toString('base64')
 }
 
+// The captcha image is fetched by the page's own scripts via XHR (hence the
+// blob: URL), carrying X-Domain-Proof: btoa(<page nonce> + ':' + hostname).
+// The nonce comes from the login HTML (fpNonce hidden input). Without this
+// header the servlet serves an image whose text is never bound to the
+// session — every submit then fails no matter what was read.
+function pageNonce(html) {
+  const m = html.match(/<input[^>]*id=["']fpNonce["'][^>]*value=["']([^"']+)["']/i)
+    || html.match(/<input[^>]*value=["']([^"']+)["'][^>]*id=["']fpNonce["']/i)
+  if (m?.[1]) return m[1]
+  const c = html.match(/<input[^>]*id=["']challengeId["'][^>]*value=["']([^"']+)["']/i)
+    || html.match(/<input[^>]*value=["']([^"']+)["'][^>]*id=["']challengeId["']/i)
+  return c?.[1] || ''
+}
+
+function domainProofHeader(nonce, hostname) {
+  if (!nonce) return null
+  return Buffer.from(`${nonce}:${hostname}`, 'utf8').toString('base64')
+}
+
 function inputName(html, labelRe) {
   // Find the first <input name="X"> AFTER the label text (inputs always
   // follow their labels in this form; searching backwards hits earlier fields).
@@ -248,7 +267,19 @@ function createPortalLayer(deps = {}) {
       err.reason = 'captcha_not_found'
       throw err
     }
-    const imgResp = await fetch(imgUrl, { headers: { 'User-Agent': UA, Referer: LOGIN_PAGE, Cookie: cookieHeader(jar) }, redirect: 'manual' });
+    const imgHeaders = {
+      'User-Agent': UA,
+      Referer: LOGIN_PAGE,
+      Cookie: cookieHeader(jar),
+      Accept: 'image/png, image/jpeg, image/svg+xml, image/*',
+      'Accept-Language': 'en-IN,en-GB;q=0.9,en-US;q=0.8,en;q=0.7',
+      'Cache-Control': 'no-cache',
+      Pragma: 'no-cache',
+      DNT: '1',
+    }
+    const proof = domainProofHeader(pageNonce(text), 'sp.srmist.edu.in')
+    if (proof) imgHeaders['X-Domain-Proof'] = proof
+    const imgResp = await fetch(imgUrl, { headers: imgHeaders, redirect: 'manual' });
     parseSetCookies(imgResp.headers, jar);
     if (imgResp.status >= 400) {
       const err = new Error('CAPTCHA download failed')
@@ -315,7 +346,14 @@ function createPortalLayer(deps = {}) {
         Buffer.from(`${timeElapsedSec}${secure.randomDelimiter}${interactCount}`, 'utf8').toString('base64'),
       )
     }
-    if (secure.domainFieldName) body.set(secure.domainFieldName, domainProof('sp.srmist.edu.in'))
+    // The live success carries the domain proof twice (the page appends it on
+    // top of the form's own field). Replicate exactly — servlet parsing takes
+    // the pair as-is.
+    if (secure.domainFieldName) {
+      const proof = domainProof('sp.srmist.edu.in')
+      body.append(secure.domainFieldName, proof)
+      body.append(secure.domainFieldName, proof)
+    }
     if (typeof signals?.telemetry === 'string' && signals.telemetry) {
       body.set('telemetryPayload', signals.telemetry)
     }
@@ -325,10 +363,14 @@ function createPortalLayer(deps = {}) {
       headers: {
         'User-Agent': UA,
         'Content-Type': 'application/x-www-form-urlencoded',
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
+        'Accept-Language': 'en-IN,en-GB;q=0.9,en-US;q=0.8,en;q=0.7',
         Referer: LOGIN_PAGE,
         Origin: 'https://sp.srmist.edu.in',
         'Upgrade-Insecure-Requests': '1',
+        'Cache-Control': 'no-cache',
+        Pragma: 'no-cache',
+        DNT: '1',
       },
       body: body.toString(),
     }, jar)
@@ -609,6 +651,8 @@ module.exports = {
   loginFieldNames,
   secureConfig,
   domainProof,
+  pageNonce,
+  domainProofHeader,
   captchaImgUrl,
   looksLikeLoginPage,
   looksInvalidCredentials,
