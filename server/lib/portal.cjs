@@ -32,7 +32,7 @@ const LOGIN_SERVLET = `${PORTAL_BASE}/LoginServlet`
 const HRD_SYSTEM = `${PORTAL_BASE}/students/template/HRDSystem.jsp`
 const INNER_URL = `${PORTAL_BASE}/students/report/studentInternalMarkDetailsInner.jsp`
 
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36'
 const ATTEMPT_TTL_MS = 10 * 60 * 1000
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000
 
