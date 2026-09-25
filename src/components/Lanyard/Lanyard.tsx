@@ -4,7 +4,7 @@
 // then adapted to bind a dynamic CanvasTexture instead of the static GLB map
 // so the Arch ID card renders per-student data.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Canvas, extend, useFrame, type ThreeEvent } from '@react-three/fiber'
+import { Canvas, extend, useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import { Environment, Lightformer, useGLTF, useTexture } from '@react-three/drei'
 import {
   BallCollider,
@@ -57,6 +57,11 @@ export default function Lanyard({
 
   const cardTexture = useCardTexture(state, data, theme)
 
+  // Mobile viewports are narrow: the card group below scales down so its
+  // 1.6-world-unit width fits ~90% of the visible width instead of
+  // overflowing (desktop keeps the original cinematic scale).
+  // NOTE: the login slot on mobile is wider than tall, so the portrait card
+  // is height-bound: 1.7 fills ~78% of the visible height without clipping.
   return (
     <div className="lanyard-wrapper">
       <Canvas
@@ -125,6 +130,7 @@ function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: Ba
   const ang = useMemo(() => new THREE.Vector3(), [])
   const rot = useMemo(() => new THREE.Vector3(), [])
   const dir = useMemo(() => new THREE.Vector3(), [])
+  const cardTop = useMemo(() => new THREE.Vector3(), [])
 
   const segmentProps = {
     type: 'dynamic' as const,
@@ -143,10 +149,18 @@ function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: Ba
         new THREE.Vector3(),
         new THREE.Vector3(),
         new THREE.Vector3(),
+        // Fifth point tracks the card itself so the rope visibly plugs into
+        // the card instead of ending in mid-air above it.
+        new THREE.Vector3(),
       ]),
   )
   const [dragged, drag] = useState<false | THREE.Vector3>(false)
   const [hovered, hover] = useState(false)
+  // MeshLine widths are computed against this resolution — a hardcoded guess
+  // renders the rope as giant bands whenever the canvas differs (the cause
+  // of the full-screen black bars on mobile). Always use the live size.
+  const canvasSize = useThree((s) => s.size)
+  const canvasDpr = useThree((s) => s.viewport.dpr)
 
   useRopeJoint(fixed as any, j1 as any, [[0, 0, 0], [0, 0, 0], 1])
   useRopeJoint(j1 as any, j2 as any, [[0, 0, 0], [0, 0, 0], 1])
@@ -190,11 +204,19 @@ function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: Ba
           delta * (minSpeed + clampedDistance * (maxSpeed - minSpeed)),
         )
       })
-      curve.points[0].copy(j3.current.translation() as any)
-      curve.points[1].copy((j2.current as any).lerped)
-      curve.points[2].copy((j1.current as any).lerped)
-      curve.points[3].copy(fixed.current.translation() as any)
-      band.current.geometry.setPoints(curve.getPoints(isMobile ? 16 : 32))
+      // Order runs bottom-up: card top edge → j3 → j2 → j1 → fixed anchor.
+      // Ending at the top edge (not the card center) keeps the rope — which
+      // renders with depthTest off — from crossing the card face text.
+      // The mesh group sits at y=-1.2 inside the body with half-height 1.125
+      // scaled, so the edge is at (-1.2 + 1.125*scale), tucked 2% inside.
+      vec.copy(card.current.translation() as any)
+      vec.add(cardTop.set(0, (-1.2 + 1.125 * (isMobile ? 1.7 : 3.0)) * 0.98, 0))
+      curve.points[0].copy(vec)
+      curve.points[1].copy(j3.current.translation() as any)
+      curve.points[2].copy((j2.current as any).lerped)
+      curve.points[3].copy((j1.current as any).lerped)
+      curve.points[4].copy(fixed.current.translation() as any)
+      band.current.geometry.setPoints(curve.getPoints(isMobile ? 20 : 40))
       ang.copy(card.current.angvel() as any)
       rot.copy(card.current.rotation() as any)
       card.current.setAngvel({ x: ang.x, y: ang.y - rot.y * 0.25, z: ang.z }, true)
@@ -239,7 +261,7 @@ function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: Ba
         >
           <CuboidCollider args={[0.8, 1.125, 0.01]} />
           <group
-            scale={3.0}
+            scale={isMobile ? 1.7 : 3.0}
             position={[0, -1.2, -0.05]}
             onPointerOver={() => hover(true)}
             onPointerOut={() => hover(false)}
@@ -287,7 +309,7 @@ function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: Ba
         <meshLineMaterial
           color="white"
           depthTest={false}
-          resolution={isMobile ? [1000, 2000] : [1000, 1000]}
+          resolution={[Math.max(1, Math.round(canvasSize.width * canvasDpr)), Math.max(1, Math.round(canvasSize.height * canvasDpr))]}
           useMap
           map={bandTexture}
           repeat={[-4, 1]}

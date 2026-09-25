@@ -385,6 +385,12 @@ img { max-width: 100%; }
   pointer-events: none;
 }
 
+/* The desktop "More" sidebar section never renders on mobile (the ••• menu
+   owns those tabs there). */
+.sidebar-more-section {
+  display: none;
+}
+
 /* ── Section header ────────────────────────────────── */
 .section-header {
   padding: 20px 16px 8px;
@@ -1314,6 +1320,7 @@ img { max-width: 100%; }
 }
 .attendance-overview-pct.danger { color: #D7352A; }
 .attendance-overview-pct.ok { color: #228B4D; }
+.attendance-overview-pct.unknown { opacity: 0.55; }
 .attendance-overview-meta {
   display: grid;
   width: 100%;
@@ -2217,6 +2224,11 @@ img { max-width: 100%; }
   color: var(--ink-1);
 }
 
+/* Week grid is desktop-only; day tabs + list are the mobile pattern. */
+.tt-week-grid {
+  display: none;
+}
+
 .tt-list {
   margin: 0 16px;
   background: var(--white);
@@ -2896,6 +2908,13 @@ p.login-title-big,
     left: -8%;
     right: -8%;
     height: auto;
+  }
+  /* Password step: the hero compacts, so reframe the slot to the freed
+     upper area — otherwise only the rope shows and the card drops out. */
+  .login-screen.password-step .login-lanyard-slot,
+  .login-screen.password-step .login-lanyard-slot--password {
+    top: 4%;
+    bottom: 56%;
   }
 }
 
@@ -4594,6 +4613,8 @@ p.login-title-big,
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
   letter-spacing: -0.04em;
 }
+/* Long derived values (e.g. 74.51%) must stay inside the 100-unit viewBox. */
+.att-donut-label.long { font-size: 15px; }
 .att-ring-stats-row {
   flex: 1;
   display: flex;
@@ -4617,6 +4638,7 @@ p.login-title-big,
 .att-ring-val.danger { color: #D7352A; }
 .att-ring-val.warn   { color: #D7352A; }
 .att-ring-val.ok     { color: #228B4D; }
+.att-ring-val.unknown { color: var(--ink-4); }
 .att-ring-divider {
   width: 0.5px;
   height: 44px;
@@ -4771,8 +4793,7 @@ p.login-title-big,
 }
 .status-banner-btn:active { opacity: 0.7; }
 
-/* ─── Loading Skeletons ───────────────────────────────────────────────────── */
-@keyframes skeleton-pulse { 0%, 100% { opacity: 1 } 50% { opacity: 0.45 } }
+/* ─── Loading Skeletons ───────────────────────────────────────────────────── */@keyframes skeleton-pulse { 0%, 100% { opacity: 1 } 50% { opacity: 0.45 } }
 .skeleton-circle {
   width: 88px;
   height: 88px;
@@ -4786,6 +4807,252 @@ p.login-title-big,
   background: var(--ink-8);
   animation: skeleton-pulse 1.5s ease-in-out infinite;
 }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ─── Source status (failure / stale / empty) ───────────────────────────────── */
+.source-failure-card {
+  margin: 0 16px 12px;
+  padding: 14px 14px 13px;
+  border: 0.5px solid var(--err-border);
+  background: var(--err-bg);
+  border-radius: var(--r-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.source-empty-card {
+  border-color: var(--ink-8);
+  background: var(--ink-9, var(--ink-8));
+}
+.source-failure-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--err-text);
+}
+.source-empty-card .source-failure-kicker { color: var(--ink-3); }
+.source-failure-msg {
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+.source-failure-actions { display: flex; gap: 8px; margin-top: 2px; }
+.source-retry-btn {
+  padding: 8px 14px;
+  min-height: 36px;
+  border-radius: 999px;
+  border: 0.5px solid var(--ink-7, var(--ink-8));
+  background: var(--white);
+  color: var(--ink-0);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.source-retry-btn:disabled { opacity: 0.5; cursor: progress; }
+.source-retry-btn:active:not(:disabled) { opacity: 0.7; }
+.source-stale-strip {
+  margin: 0 16px 12px;
+  padding: 9px 8px 9px 12px;
+  border: 0.5px solid var(--ink-8);
+  border-radius: var(--r-md);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+.source-stale-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #C98A16;
+  flex-shrink: 0;
+}
+.source-stale-text { flex: 1; min-width: 0; }
+/* ─── Portal report surface ─────────────────────────────────────────────────── */
+.portal-hint {
+  margin: 0 16px 12px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-4);
+}
+.portal-status-bar {
+  margin: 0 16px 12px;
+  padding: 10px 12px;
+  border: 0.5px solid var(--ink-8);
+  border-radius: var(--r-md);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.portal-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #228B4D;
+  flex-shrink: 0;
+}
+.portal-status-text {
+  flex: 1;
+  min-width: 140px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  font-weight: 600;
+}
+.portal-report-grid {
+  margin: 0 16px;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: 1fr;
+}
+@media (min-width: 900px) {
+  .portal-report-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 1360px) {
+  .portal-report-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.report-card {
+  border: 0.8px solid var(--ink-8);
+  border-radius: var(--r-lg);
+  background: var(--white);
+  overflow: hidden;
+}
+.report-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 13px;
+  border-bottom: 0.5px solid var(--ink-8);
+  background: var(--ink-9, var(--ink-8));
+}
+.report-card-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.report-state {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-4);
+}
+.report-state-data { color: #228B4D; }
+.report-state-empty { color: var(--ink-4); }
+.report-state-failed { color: #D7352A; }
+.report-card-body {
+  padding: 10px 13px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 420px;
+  overflow-y: auto;
+}
+.report-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.report-line-stack { flex-direction: column; align-items: stretch; gap: 6px; }
+.report-line-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.report-line-key {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.report-line-title {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.report-line-val {
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  flex-shrink: 0;
+}
+.report-stat-row { display: flex; gap: 12px; flex-wrap: wrap; }
+.report-stat { font-size: 12px; color: var(--ink-4); }
+.report-drill-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--ink-9, var(--ink-8));
+  font-variant-numeric: tabular-nums;
+}
+.report-sub { margin-top: 2px; }
+.report-sub-title {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-4);
+  margin-bottom: 5px;
+}
+.report-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.report-chip {
+  font-size: 11.5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 0.5px solid var(--ink-8);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.report-empty {
+  font-size: 12.5px;
+  color: var(--ink-4);
+  padding: 10px 0;
+}
+.report-note { font-size: 11.5px; color: var(--ink-4); margin-top: 4px; }
+.attendance-loading {
+  margin: 0 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.attendance-loading-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 12px;
+  border: 0.8px solid var(--ink-8);
+  border-radius: 14px;
+  background: var(--white);
+}
+.course-list-empty {
+  padding: 22px 14px;
+  text-align: center;
+  border: 0.8px dashed var(--ink-8);
+  border-radius: 14px;
+  gap: 5px;
+}
+.course-empty-title { font-size: 14px; font-weight: 650; color: var(--ink-1); }
+.course-empty-sub { font-size: 12.5px; line-height: 1.5; color: var(--ink-4); }
 .sched-loading {
   padding: 32px 16px;
   display: flex;
@@ -5451,6 +5718,31 @@ p.login-title-big,
     display: none;
   }
 
+  /* Desktop "More" section: the tabs that live in the mobile ••• menu get
+     first-class sidebar rows so nothing is unreachable on desktop. */
+  .sidebar-more-section {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    width: 100%;
+    padding: 10px 0 4px;
+    margin-top: 6px;
+    border-top: 1px solid #1a1a1a;
+  }
+
+  .sidebar-more-label {
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: #5a5a5e;
+    padding: 0 12px 6px;
+  }
+
+  .sidebar-more-item {
+    text-align: left;
+  }
+
   /* ── Sidebar user section ── */
   .sidebar-user-sep {
     height: 1px;
@@ -5540,8 +5832,10 @@ p.login-title-big,
     flex: 1;
     min-height: 100vh;
     padding-top: 36px;
-    padding-left: 48px;
-    padding-right: 48px;
+    /* Center a readable column in the remaining space instead of stretching
+       cards across ultrawide viewports. */
+    padding-left: max(48px, calc((100vw - 240px - 1180px) / 2));
+    padding-right: max(48px, calc((100vw - 240px - 1180px) / 2));
     padding-bottom: 56px;
     overflow-y: auto;
   }
@@ -5645,8 +5939,8 @@ p.login-title-big,
   /* ── Home quick-stats row ── */
   .home-stats-row {
     display: grid;
-    grid-template-columns: minmax(0, 5fr) minmax(0, 4fr) minmax(0, 3fr);
-    gap: 10px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
     margin: 0 0 20px;
   }
 
@@ -5764,6 +6058,29 @@ p.login-title-big,
   }
 
   /* ── Attendance page desktop ── */
+  .attendance-desktop-grid {
+    display: grid;
+    grid-template-columns: 340px minmax(0, 1fr);
+    gap: 20px;
+    align-items: start;
+  }
+
+  .attendance-desktop-grid .attendance-overview-card {
+    position: sticky;
+    top: 24px;
+    margin: 0;
+  }
+
+  .attendance-course-col {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .attendance-course-col .section-header {
+    padding-top: 0;
+  }
+
   .attendance-overview-card {
     border-radius: 16px;
     margin: 0 0 20px;
@@ -5799,9 +6116,8 @@ p.login-title-big,
   }
 
   /* ── Schedule page desktop ── */
-  .day-tab-bar {
-    gap: 8px;
-    padding: 0 0 16px;
+  .schedule-day-tabs {
+    display: none;
   }
 
   .day-tab {
@@ -5828,6 +6144,109 @@ p.login-title-big,
 
   .tt-item {
     padding: 14px 16px;
+  }
+
+  /* ── Timetable week grid (desktop replaces the day tabs + list) ── */
+  .tt-week-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 10px;
+    align-items: start;
+  }
+
+  .tt-week-day {
+    border: 1px solid #1a1a1a;
+    border-radius: 12px;
+    background: #0e0e0e;
+    overflow: hidden;
+    min-width: 0;
+  }
+
+  .tt-week-day.today {
+    border-color: rgba(127, 167, 255, 0.35);
+  }
+
+  .tt-week-day-head {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 10px 12px;
+    background: #141414;
+    border: none;
+    border-bottom: 1px solid #1a1a1a;
+    cursor: pointer;
+    color: inherit;
+    font: inherit;
+  }
+
+  .tt-week-day-name {
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: #e8e8ea;
+  }
+
+  .tt-week-today-chip {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #7FA7FF;
+  }
+
+  .tt-week-classes {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px;
+  }
+
+  .tt-week-empty {
+    font-size: 11.5px;
+    color: #5a5a5e;
+    padding: 4px 2px;
+  }
+
+  .tt-week-class {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 7px 9px;
+    border-radius: 8px;
+    background: #161616;
+    border: 1px solid #1f1f1f;
+    min-width: 0;
+  }
+
+  .tt-week-time {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #8e9192;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tt-week-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: #e8e8ea;
+    letter-spacing: -0.01em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tt-week-slot {
+    font-size: 10.5px;
+    color: #5a5a5e;
+    font-weight: 600;
+  }
+
+  @media (max-width: 1100px) {
+    .tt-week-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
   }
 
   /* ── Calendar page desktop ── */

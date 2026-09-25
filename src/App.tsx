@@ -7,10 +7,24 @@ import {
 import type { AttendanceCourse, InternalMark, StudentInfo } from "./data/real-data"
 import { DAY_KEYS, DAY_LONG_LABEL, DAY_SHORT_LABEL, MEAL_LABEL, MEAL_WINDOW_TEXT, getActiveMeal, getDayKeyFromDate, getDayTypeFromDate, getMenuForDay, isNonVegItem } from "./data/mess-schedule"
 import type { MessDayKey, MessMealKey } from "./data/mess-schedule"
-import { BATCH2_TIMETABLE, getTodayClasses, fetchAttendance, fetchCurrentDayOrder, fetchProfilePatch, fetchTimetableProfileAndCredits, fetchAcademicCalendarEvents, fetchNotificationCount, fetchPushDesignStatus, fetchPushPublicKey, savePushSubscription, fetchAdminSelfMetrics, fetchStudentPhotoUrl, loginUser, logoutUser, getSessionToken, tryAutoRelogin, listCommunitySubmissions, submitCommunityEntry, voteCommunitySubmission, getCommunitySubmission, submitCorrection, resolveCommunitySubmission, listResources, checkResourceDuplicate, rateResource, moderateResource, downloadResourceBlob, sendTestPush, fetchMyReputation, fetchAdminOverview, startPortalSession, submitPortalSession, fetchPortalReport, fetchPortalInner, getPortalToken, clearPortalToken, PORTAL_FORM, trackLocalEvent } from "./lib/api"
+import { getTodayClasses, fetchAttendance, fetchCurrentDayOrder, fetchProfilePatch, fetchTimetableProfileAndCredits, type RegisteredCourse, type TimetableCourseRef, fetchAcademicCalendarEvents, fetchNotificationCount, fetchPushDesignStatus, fetchPushPublicKey, savePushSubscription, fetchAdminSelfMetrics, fetchStudentPhotoUrl, loginUser, logoutUser, getSessionToken, tryAutoRelogin, listCommunitySubmissions, submitCommunityEntry, voteCommunitySubmission, getCommunitySubmission, submitCorrection, resolveCommunitySubmission, listResources, checkResourceDuplicate, rateResource, moderateResource, downloadResourceBlob, sendTestPush, fetchMyReputation, fetchAdminOverview, startPortalSession, submitPortalSession, getPortalToken, clearPortalToken, setPortalIdentity, trackLocalEvent } from "./lib/api"
 import type { AcademicCalendarEvent, AdminSelfMetrics, CommunitySubmission, CommunitySubmissionDetail, ArchResource, AdminOverview, PortalCaptcha } from "./lib/api"
-import { parsePortalAttendance, parsePortalMarks, parsePortalMarkDetails, parsePortalGrades, extractPortalSubjectIds } from "./lib/adapters/portalParse"
-import type { PortalAttendance, PortalMark, PortalMarkComponent, PortalGradeSummary } from "./lib/adapters/portalParse"
+import type { PortalMarkComponent } from "./lib/adapters/portalParse"
+import {
+  fetchPortalMarkDrilldown,
+  fetchPortalSnapshot,
+  portalAttendanceToCourses,
+  portalMarksToInternalMarks,
+  dayOrderForDate,
+  todayIsoDate,
+  type PortalReportState,
+  type PortalSnapshot,
+} from "./lib/sync/portalSync"
+import {
+  attachTelemetryListeners,
+  buildTelemetryPayload,
+  createTelemetryTracker,
+} from "./lib/portalTelemetry"
 import * as sessionStorageLib from "./lib/storage"
 import { persistCredentials, clearCredentials, isAutoReloginOptedIn, setAutoReloginOptIn, hasStoredCredentials } from "./lib/credentials"
 import { ExpandableNav } from "./components/expandable-tabs"
@@ -376,6 +390,7 @@ type TabCachePayload = {
   marks: InternalMark[]
   calendarEvents: AcademicCalendarEvent[]
   timetableByDay: TimetableByDay
+  registeredCourses: RegisteredCourse[]
   courseSlotOverrides: CourseSlotOverrides
   studentBatch: number | null
   dayOrder: number | null
@@ -456,32 +471,6 @@ function cleanupStaleLocalEntries(activeEmail: string | null): void {
   }
 }
 
-function cloneDefaultTimetableByDay(): TimetableByDay {
-  return {
-    1: [...(BATCH2_TIMETABLE[1] ?? [])],
-    2: [...(BATCH2_TIMETABLE[2] ?? [])],
-    3: [...(BATCH2_TIMETABLE[3] ?? [])],
-    4: [...(BATCH2_TIMETABLE[4] ?? [])],
-    5: [...(BATCH2_TIMETABLE[5] ?? [])],
-  }
-}
-
-function fallbackTimetableForBatch(batch: number | null | undefined): TimetableByDay {
-  return batch === 2 ? cloneDefaultTimetableByDay() : {}
-}
-
-function isBatch2FallbackTimetable(timetableByDay: TimetableByDay): boolean {
-  for (let day = 1; day <= 5; day += 1) {
-    const expected = BATCH2_TIMETABLE[day] ?? []
-    const actual = timetableByDay[day] ?? []
-    if (actual.length !== expected.length) return false
-    for (let idx = 0; idx < expected.length; idx += 1) {
-      if (actual[idx] !== expected[idx]) return false
-    }
-  }
-  return true
-}
-
 function normalizeTimetableByDay(raw: unknown, fallback: TimetableByDay = {}): TimetableByDay {
   if (!raw || typeof raw !== 'object') return fallback
   const parsed: TimetableByDay = {}
@@ -523,12 +512,12 @@ function readTabCache(email: string): TabCachePayload | null {
       return null
     }
     const studentBatch = typeof parsed.studentBatch === 'number' && parsed.studentBatch >= 1 ? parsed.studentBatch : null
-    const fallbackTimetable = fallbackTimetableForBatch(studentBatch)
     return {
       attendance: Array.isArray(parsed.attendance) ? parsed.attendance as AttendanceCourse[] : [],
       marks: Array.isArray(parsed.marks) ? parsed.marks as InternalMark[] : [],
       calendarEvents: Array.isArray(parsed.calendarEvents) ? parsed.calendarEvents as AcademicCalendarEvent[] : [],
-      timetableByDay: normalizeTimetableByDay(parsed.timetableByDay, fallbackTimetable),
+      timetableByDay: normalizeTimetableByDay(parsed.timetableByDay),
+      registeredCourses: Array.isArray(parsed.registeredCourses) ? parsed.registeredCourses as RegisteredCourse[] : [],
       courseSlotOverrides: normalizeCourseSlotOverrides(parsed.courseSlotOverrides),
       studentBatch,
       dayOrder: typeof parsed.dayOrder === 'number' && parsed.dayOrder >= 1 && parsed.dayOrder <= 5 ? parsed.dayOrder : null,
@@ -596,14 +585,14 @@ function detectAttendanceUpdates(previous: AttendanceSnapshot | null, next: Atte
 
 function resolveAttendancePollingMode(
   dayOrder: number | null,
-  attendance: AttendanceCourse[],
+  timetableCourses: TimetableCourseRef[],
   timetableByDay: TimetableByDay,
   now = new Date()
 ): AttendancePollingMode {
   const weekday = now.getDay()
   if (weekday === 0 || weekday === 6) return 'weekend'
 
-  const todayClasses = getTodayClasses(dayOrder, attendance, timetableByDay)
+  const todayClasses = getTodayClasses(dayOrder, timetableCourses, timetableByDay)
   const windows = todayClasses
     .map((slot) => ({
       start: parseSlotStart(slot.timeSlot),
@@ -628,10 +617,10 @@ function resolveAttendancePollingMode(
 
 function getAdaptiveAttendancePollIntervalMs(
   dayOrder: number | null,
-  attendance: AttendanceCourse[],
+  timetableCourses: TimetableCourseRef[],
   timetableByDay: TimetableByDay
 ): number {
-  const mode = resolveAttendancePollingMode(dayOrder, attendance, timetableByDay)
+  const mode = resolveAttendancePollingMode(dayOrder, timetableCourses, timetableByDay)
   const baseInterval = ATTENDANCE_POLL_INTERVALS[mode]
   if (document.hidden) return Math.max(baseInterval, 3 * 60 * 1000)
   return baseInterval
@@ -744,8 +733,8 @@ function applyCourseSlotOverrides(
   })
 }
 
-function overallPct(courses: AttendanceCourse[]): number {
-  if (!courses.length) return 0
+function overallPct(courses: AttendanceCourse[]): number | null {
+  if (!courses.length) return null
   // Use the server-reported percent weighted by conducted hours.
   // This avoids being fooled when the absent column is missing/zeroed in the
   // source HTML (the portal comments it out in recent revisions).
@@ -761,12 +750,109 @@ function overallPct(courses: AttendanceCourse[]): number {
 // zeros are not added; whatever JS stringifies for the underlying float is
 // what the user sees. Non-finite or null inputs render as '0'.
 function formatExactNumber(n: number | null | undefined): string {
-  if (n === null || n === undefined || !Number.isFinite(n)) return '0'
+  // Missing data renders as an em dash — never as 0 (missing is not zero).
+  if (n === null || n === undefined || !Number.isFinite(n)) return '—'
   return String(n)
 }
 
-function attnClass(pct: number): "danger" | "ok" {
-  return pct > 75 ? "ok" : "danger"
+// Arch-derived aggregates (weighted overall %, projections) are floats with
+// long binary tails. They are calculations, not official SRM values, so they
+// render at 2 decimals like SRM's own formatting instead of leaking
+// 74.50980392156863 into the UI.
+function formatDerivedNumber(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return '—'
+  const rounded = Math.round(n * 100) / 100
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded)
+}
+
+function attnClass(pct: number | null): "danger" | "ok" | "unknown" {
+  if (pct === null || !Number.isFinite(pct)) return "unknown"
+  // SRM policy: exactly 75% is compliant; only below 75% is at risk.
+  return pct >= 75 ? "ok" : "danger"
+}
+
+// Structured outcome of a source sync. These stay distinct on purpose: a 403
+// upstream, a parser drift, a dead session and a dead network are different
+// problems for the student and need different copy.
+type SourceSyncState =
+  | "idle"
+  | "loading"
+  | "data"
+  | "empty"
+  | "auth_failure"
+  | "captcha_required"
+  | "parser_failure"
+  | "upstream_failure"
+  | "network_failure"
+
+const SOURCE_FAILURE_STATES: readonly SourceSyncState[] = [
+  "auth_failure",
+  "captcha_required",
+  "parser_failure",
+  "upstream_failure",
+  "network_failure",
+]
+
+function isSourceFailure(state: SourceSyncState): boolean {
+  return SOURCE_FAILURE_STATES.includes(state)
+}
+
+function classifySourceError(err: unknown): { state: SourceSyncState; message: string } {
+  const raw = err instanceof Error ? err.message : String(err ?? "")
+  const msg = raw.toLowerCase()
+  if (msg.includes("captcha")) {
+    return {
+      state: "captcha_required",
+      message: "SRM needs a CAPTCHA before it will release your data. Finish it from the Portal screen.",
+    }
+  }
+  if (
+    msg.includes("not authenticated") ||
+    msg.includes("session expired") ||
+    msg.includes("session_missing") ||
+    msg.includes("invalid credentials") ||
+    msg.includes("[forbidden]") ||
+    msg.includes("http 401")
+  ) {
+    return {
+      state: "auth_failure",
+      message: "Your SRM session is no longer valid. Sign in again to refresh it.",
+    }
+  }
+  if (
+    msg.includes("failed to fetch") ||
+    msg.includes("networkerror") ||
+    msg.includes("load failed") ||
+    msg.includes("network request") ||
+    (msg.includes("offline") && !msg.includes("page"))
+  ) {
+    return {
+      state: "network_failure",
+      message: "Arch could not reach the SRM source. Check your connection and retry.",
+    }
+  }
+  if (msg.includes("could not parse") || msg.includes("structure may have changed")) {
+    return {
+      state: "parser_failure",
+      message: "SRM served a page Arch could not read. Your attendance is unavailable, not zero — retry or open Academia directly.",
+    }
+  }
+  if (msg.includes("http 403") || msg.includes("denies access") || msg.includes("disabled between semesters")) {
+    return {
+      state: "upstream_failure",
+      message: "SRM is refusing this page right now (Academia commonly returns 403 between semesters). Nothing is wrong with your account.",
+    }
+  }
+  if (msg.includes("http 5") || msg.includes("server error")) {
+    return {
+      state: "upstream_failure",
+      message: "The SRM source returned a server error. Arch kept your last good data — retry in a minute.",
+    }
+  }
+  return {
+    state: "upstream_failure",
+    message: raw || "The SRM source could not be read right now.",
+  }
 }
 
 const ROMAN_TO_INT: Record<string, number> = {
@@ -833,15 +919,15 @@ function shortCourseTitle(title: string): string {
 // Merge consecutive same-course periods
 interface GroupedClass {
   period: number
-  timeSlot: string    // merged span: first start → last end
+  timeSlot: string    // merged span: first start – last end
   slot: string
-  course: AttendanceCourse
+  course: TimetableCourseRef
   count: number
   individualSlots: Array<{ period: number; timeSlot: string }>
 }
 
 function groupClasses(
-  raw: Array<{ period: number; timeSlot: string; slot: string; course: AttendanceCourse | null }>
+  raw: Array<{ period: number; timeSlot: string; slot: string; course: TimetableCourseRef | null }>
 ): GroupedClass[] {
   const filtered = raw.filter(
     (c): c is typeof c & { course: AttendanceCourse } => c.course !== null
@@ -1023,14 +1109,14 @@ function usePullToRefresh(onRefresh: () => void, enabled: boolean) {
 }
 
 // ─── Attendance donut ─────────────────────────────────────────────────────────
-function AttendanceDonut({ pct, animated }: { pct: number; animated: number }) {
+function AttendanceDonut({ pct, animated, hasData = true }: { pct: number; animated: number; hasData?: boolean }) {
   const r = 34
   const circ = 2 * Math.PI * r
-  const dash = (animated / 100) * circ
-  const cls = attnClass(pct)
-  const strokeColor = cls === 'ok' ? '#34C759' : '#FF3B30'
+  const dash = hasData ? (animated / 100) * circ : 0
+  const cls = hasData ? attnClass(pct) : 'unknown'
+  const strokeColor = !hasData || cls === 'unknown' ? 'var(--ink-7, #8E8E93)' : cls === 'ok' ? '#34C759' : '#FF3B30'
   return (
-    <svg viewBox="0 0 100 100" className="att-donut">
+    <svg viewBox="0 0 100 100" className={`att-donut${hasData ? '' : ' unknown'}`}>
       <circle cx="50" cy="50" r={r} fill="none" strokeWidth="11" className="att-donut-track" />
       <circle
         cx="50" cy="50" r={r} fill="none" strokeWidth="11"
@@ -1040,8 +1126,11 @@ function AttendanceDonut({ pct, animated }: { pct: number; animated: number }) {
         transform="rotate(-90 50 50)"
         style={{ transition: 'stroke-dasharray 0.8s cubic-bezier(0.22,1,0.36,1)' }}
       />
-      <text x="50" y="50" textAnchor="middle" dominantBaseline="central" className="att-donut-label">
-        {formatExactNumber(animated)}%
+      <text
+        x="50" y="50" textAnchor="middle" dominantBaseline="central"
+        className={`att-donut-label${hasData && formatDerivedNumber(animated).length > 4 ? ' long' : ''}`}
+      >
+        {hasData ? `${formatDerivedNumber(animated)}%` : '—'}
       </text>
     </svg>
   )
@@ -1646,10 +1735,59 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
 }
 
 // ─── Home ──────────────────────────────────────────────────────────────────────
-function HomeScreen({ student, fallbackName, attendance, timetableByDay, refreshing, onRefresh, dayOrder, onDayOrderChange, lastUpdated, dataLoading, onOpenCooking }: {
+function SourceStatusNotice({ state, message, hasData, updatedLabel, onRetry, refreshing }: {
+  state: SourceSyncState
+  message: string
+  hasData: boolean
+  updatedLabel?: string | null
+  onRetry: () => void
+  refreshing?: boolean
+}) {
+  if (isSourceFailure(state)) {
+    if (hasData) {
+      return (
+        <div className="source-stale-strip" role="status">
+          <span className="source-stale-dot" aria-hidden="true" />
+          <span className="source-stale-text">
+            Showing last good data{updatedLabel ? ` from ${updatedLabel}` : ''}. {message}
+          </span>
+          <button type="button" className="source-retry-btn" onClick={onRetry} disabled={refreshing}>
+            {refreshing ? 'Retrying…' : 'Retry'}
+          </button>
+        </div>
+      )
+    }
+    return (
+      <div className="source-failure-card" role="alert">
+        <div className="source-failure-kicker">Attendance unavailable</div>
+        <div className="source-failure-msg">{message}</div>
+        <div className="source-failure-actions">
+          <button type="button" className="source-retry-btn" onClick={onRetry} disabled={refreshing}>
+            {refreshing ? 'Retrying…' : 'Retry sync'}
+          </button>
+        </div>
+      </div>
+    )
+  }
+  if (state === 'empty' && !hasData) {
+    return (
+      <div className="source-failure-card source-empty-card" role="status">
+        <div className="source-failure-kicker">No attendance rows</div>
+        <div className="source-failure-msg">
+          SRM responded successfully but has no attendance records for this account yet. That is an empty source, not a
+          failed one.
+        </div>
+      </div>
+    )
+  }
+  return null
+}
+
+function HomeScreen({ student, fallbackName, attendance, timetableCourses, timetableByDay, refreshing, onRefresh, dayOrder, onDayOrderChange, lastUpdated, dataLoading, sourceState = 'idle', sourceMessage = '', onOpenCooking }: {
   student: StudentInfo
   fallbackName: string
   attendance: AttendanceCourse[]
+  timetableCourses: TimetableCourseRef[]
   timetableByDay: TimetableByDay
   refreshing: boolean
   onRefresh: () => void
@@ -1657,12 +1795,15 @@ function HomeScreen({ student, fallbackName, attendance, timetableByDay, refresh
   onDayOrderChange: (d: number | null) => void
   lastUpdated: Date | null
   dataLoading: boolean
+  sourceState?: SourceSyncState
+  sourceMessage?: string
   onOpenCooking: () => void
 }) {
   const overall = overallPct(attendance)
-  const animatedOverall = useCountUp(overall)
-  const below = attendance.filter(c => c.percent <= 75)
-  const todayClasses = groupClasses(getTodayClasses(dayOrder, attendance, timetableByDay))
+  const animatedOverall = useCountUp(overall ?? 0)
+  const hasAttendanceData = overall !== null
+  const below = attendance.filter(c => c.percent < 75)
+  const todayClasses = groupClasses(getTodayClasses(dayOrder, timetableCourses, timetableByDay))
   const now = useClock()
   const nowTs = useNowTimestamp()
   const [showDayPicker, setShowDayPicker] = useState(false)
@@ -1733,17 +1874,28 @@ function HomeScreen({ student, fallbackName, attendance, timetableByDay, refresh
         </div>
       </div>
 
+      {!dataLoading && (
+        <SourceStatusNotice
+          state={sourceState}
+          message={sourceMessage}
+          hasData={hasAttendanceData}
+          updatedLabel={updatedLabel}
+          onRetry={onRefresh}
+          refreshing={refreshing}
+        />
+      )}
+
       {/* Quick stats — desktop only */}
       <div className="home-stats-row">
-        <div className={`home-stat-card${overall < 75 ? ' stat-danger' : overall < 85 ? ' stat-warning' : ' stat-safe'}`}>
-          <div className="home-stat-label">Attendance</div>
-          <div className="home-stat-value">{dataLoading ? '—' : `${formatExactNumber(animatedOverall)}%`}</div>
-          <div className="home-stat-sub">{attendance.length} course{attendance.length !== 1 ? 's' : ''}</div>
-        </div>
-        <div className={`home-stat-card${below.length > 0 ? ' stat-danger' : ' stat-safe'}`}>
+          <div className="home-stat-card${!hasAttendanceData || dataLoading ? ' stat-neutral' : overall < 75 ? ' stat-danger' : overall < 85 ? ' stat-warning' : ' stat-safe'}">
+            <div className="home-stat-label">Attendance</div>
+            <div className="home-stat-value">{dataLoading || !hasAttendanceData ? '—' : `${formatDerivedNumber(animatedOverall)}%`}</div>
+            <div className="home-stat-sub">{hasAttendanceData ? `${attendance.length} course${attendance.length === 1 ? '' : 's'}` : 'no data'}</div>
+          </div>
+        <div className={`home-stat-card${!hasAttendanceData || dataLoading ? ' stat-neutral' : below.length > 0 ? ' stat-danger' : ' stat-safe'}`}>
           <div className="home-stat-label">At Risk</div>
-          <div className="home-stat-value">{dataLoading ? '—' : below.length}</div>
-          <div className="home-stat-sub">{below.length > 0 ? 'need attention' : 'all clear'}</div>
+          <div className="home-stat-value">{dataLoading || !hasAttendanceData ? '—' : below.length}</div>
+          <div className="home-stat-sub">{!hasAttendanceData || dataLoading ? 'no data' : below.length > 0 ? 'need attention' : 'all clear'}</div>
         </div>
         <div className="home-stat-card stat-neutral">
           <div className="home-stat-label">Today</div>
@@ -1804,18 +1956,18 @@ function HomeScreen({ student, fallbackName, attendance, timetableByDay, refresh
           </div>
         ) : (
           <div className="att-ring-row">
-            <AttendanceDonut pct={overall} animated={animatedOverall} />
+            <AttendanceDonut pct={overall ?? 0} animated={animatedOverall} hasData={hasAttendanceData} />
             <div className="att-ring-stats-row">
               <div className="att-ring-stat">
                 <div className="stat-label">Attendance</div>
-                <div className={`att-ring-val ${attnClass(overall)}`}>{formatExactNumber(animatedOverall)}%</div>
-                <div className="stat-sub">{attendance.length} courses</div>
+                <div className={`att-ring-val ${attnClass(overall)}`}>{hasAttendanceData ? `${formatDerivedNumber(animatedOverall)}%` : '—'}</div>
+                <div className="stat-sub">{hasAttendanceData ? `${attendance.length} course${attendance.length === 1 ? '' : 's'}` : 'no data'}</div>
               </div>
               <div className="att-ring-divider" />
               <div className="att-ring-stat">
                 <div className="stat-label">At Risk</div>
-                <div className="att-ring-val">{below.length}</div>
-                <div className="stat-sub">{below.length > 0 ? "need attention" : "all clear"}</div>
+                <div className="att-ring-val">{hasAttendanceData ? below.length : '—'}</div>
+                <div className="stat-sub">{!hasAttendanceData ? 'no data' : below.length > 0 ? "need attention" : "all clear"}</div>
               </div>
             </div>
           </div>
@@ -1961,10 +2113,20 @@ function AttendanceScreen({
   attendance,
   parserStatus,
   parserHint,
+  sourceState = 'idle',
+  sourceMessage = '',
+  loading = false,
+  refreshing = false,
+  onRetry,
 }: {
   attendance: AttendanceCourse[]
   parserStatus?: 'ok' | 'structure_mismatch'
   parserHint?: string
+  sourceState?: SourceSyncState
+  sourceMessage?: string
+  loading?: boolean
+  refreshing?: boolean
+  onRetry?: () => void
 }) {
   const [activeInsight, setActiveInsight] = useState<"planner" | null>(null)
   const plannerCourses = useMemo(
@@ -1999,60 +2161,101 @@ function AttendanceScreen({
     }
   }, [plannerCourse, plannedLeaves, recoveryClasses])
   const overall = overallPct(attendance)
-  const animatedOverall = useCountUp(overall)
-  const atRiskNow = attendance.filter(c => c.percent <= 75).length
+  const animatedOverall = useCountUp(overall ?? 0)
+  const hasAttendanceData = overall !== null
+  const atRiskNow = attendance.filter(c => c.percent < 75).length
   const projectedClass = plannerModel ? attnClass(plannerModel.projectedPct) : 'ok'
 
   return (
     <>
       <DesktopPageHeader title="Attendance" />
-      {parserStatus === 'structure_mismatch' && (
+      {!loading && onRetry && (
+        <SourceStatusNotice
+          state={sourceState}
+          message={sourceMessage}
+          hasData={hasAttendanceData}
+          onRetry={onRetry}
+          refreshing={refreshing}
+        />
+      )}
+      {parserStatus === 'structure_mismatch' && hasAttendanceData && (
         <div className="error-banner" style={{ margin: '0 16px 10px' }}>
           {parserHint || 'Portal data may have changed — refresh or check academia.srmist.edu.in directly'}
         </div>
       )}
 
-      <div className="attendance-overview-card">
-        <div className="attendance-overview-top">
-          <div className="attendance-overview-main">
-            <div className="attendance-overview-kicker">Overall attendance</div>
-            <div className={`attendance-overview-pct ${attnClass(overall)}`}>
-              {formatExactNumber(animatedOverall)}%
+      {loading ? (
+        <div className="attendance-loading" aria-busy="true" aria-live="polite">
+          <div className="skeleton-line" style={{ width: '38%', height: 12, marginBottom: 10 }} />
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div className="attendance-loading-row" key={i}>
+              <div className="skeleton-line" style={{ width: '32%', height: 12 }} />
+              <div className="skeleton-line" style={{ width: '22%', height: 12 }} />
+              <div className="skeleton-line" style={{ width: '14%', height: 12 }} />
+            </div>
+          ))}
+          <span className="sr-only">Loading attendance from SRM</span>
+        </div>
+      ) : (
+        <div className="attendance-desktop-grid">
+          <div className="attendance-overview-card">
+            <div className="attendance-overview-top">
+              <div className="attendance-overview-main">
+                <div className="attendance-overview-kicker">Overall attendance</div>
+                <div className={`attendance-overview-pct ${attnClass(overall)}`}>
+                  {hasAttendanceData ? `${formatDerivedNumber(animatedOverall)}%` : '—'}
+                </div>
+              </div>
+              <div className="attendance-overview-side">
+                <div className="attendance-overview-meta">
+                  <div className="attendance-overview-meta-item">
+                    <span>Courses</span>
+                    <strong>{hasAttendanceData ? attendance.length : '—'}</strong>
+                  </div>
+                  <div className="attendance-overview-meta-item">
+                    <span>At risk</span>
+                    <strong>{hasAttendanceData ? atRiskNow : '—'}</strong>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
-          <div className="attendance-overview-side">
-            <div className="attendance-overview-meta">
-              <div className="attendance-overview-meta-item">
-                <span>Courses</span>
-                <strong>{attendance.length}</strong>
+
+          <div className="attendance-course-col">
+          {attendance.length === 0 ? (
+            isSourceFailure(sourceState) || sourceState === 'empty' ? null : (
+              <div className="course-list course-list-empty">
+                <div className="course-empty-title">Nothing here yet</div>
+                <div className="course-empty-sub">
+                  Arch will list your courses after the first successful sync with SRM.
+                </div>
               </div>
-              <div className="attendance-overview-meta-item">
-                <span>At risk</span>
-                <strong>{atRiskNow}</strong>
+            )
+          ) : (
+            <>
+              {/* Theory */}
+              <div className="section-header">
+                <span className="section-title">Theory</span>
               </div>
-            </div>
+              <div className="course-list">
+                {attendance.filter(c => c.type === "Theory").map(c => (
+                  <CourseRow key={c.code + c.title} course={c} />
+                ))}
+              </div>
+
+              <div className="section-header">
+                <span className="section-title">Practicals</span>
+              </div>
+              <div className="course-list">
+                {attendance.filter(c => c.type === "Practical").map(c => (
+                  <CourseRow key={c.code + c.type} course={c} />
+                ))}
+              </div>
+            </>
+          )}
           </div>
         </div>
-      </div>
-
-      {/* Theory */}
-      <div className="section-header">
-        <span className="section-title">Theory</span>
-      </div>
-      <div className="course-list">
-        {attendance.filter(c => c.type === "Theory").map(c => (
-          <CourseRow key={c.code + c.title} course={c} />
-        ))}
-      </div>
-
-      <div className="section-header">
-        <span className="section-title">Practicals</span>
-      </div>
-      <div className="course-list">
-        {attendance.filter(c => c.type === "Practical").map(c => (
-          <CourseRow key={c.code + c.type} course={c} />
-        ))}
-      </div>
+      )}
 
       <div className="page-spacer" />
 
@@ -2108,11 +2311,11 @@ function AttendanceScreen({
                     </div>
                     <div className="attendance-planner-stat">
                       <span className="k">Projected</span>
-                      <span className={`v ${projectedClass}`}>{formatExactNumber(plannerModel.projectedPct)}%</span>
+                      <span className={`v ${projectedClass}`}>{formatDerivedNumber(plannerModel.projectedPct)}%</span>
                     </div>
                     <div className="attendance-planner-stat">
                       <span className="k">After recovery</span>
-                      <span className={`v ${attnClass(plannerModel.recoveryPct)}`}>{formatExactNumber(plannerModel.recoveryPct)}%</span>
+                      <span className={`v ${attnClass(plannerModel.recoveryPct)}`}>{formatDerivedNumber(plannerModel.recoveryPct)}%</span>
                     </div>
                   </div>
                   <div className={`attendance-planner-note ${projectedClass}`}>
@@ -2502,15 +2705,16 @@ function CourseRow({ course }: { course: AttendanceCourse }) {
 }
 
 // ─── Schedule ──────────────────────────────────────────────────────────────────
-function ScheduleScreen({ initialDay, attendance, timetableByDay, onOpenCalendar }: {
+function ScheduleScreen({ initialDay, timetableCourses, timetableByDay, academicYearLabel, onOpenCalendar }: {
   initialDay: number | null
-  attendance: AttendanceCourse[]
+  timetableCourses: TimetableCourseRef[]
   timetableByDay: TimetableByDay
+  academicYearLabel: string
   onOpenCalendar: () => void
 }) {
   const [manualSelectedDay, setManualSelectedDay] = useState<number | null>(null)
   const selectedDay = manualSelectedDay ?? initialDay ?? 1
-  const classes = groupClasses(getTodayClasses(selectedDay, attendance, timetableByDay))
+  const classes = groupClasses(getTodayClasses(selectedDay, timetableCourses, timetableByDay))
   const now = useClock()
   const [expandedKey, setExpandedKey] = useState<string | null>(null)
 
@@ -2518,10 +2722,10 @@ function ScheduleScreen({ initialDay, attendance, timetableByDay, onOpenCalendar
     <>
       <DesktopPageHeader title="Schedule" />
       <div className="section-header" style={{ paddingBottom: 12 }}>
-        <span className="section-title">Timetable · AY 2025-26</span>
+        <span className="section-title">Timetable{academicYearLabel ? ` · ${academicYearLabel}` : ''}</span>
         <button className="calendar-launch-btn" onClick={onOpenCalendar}>Open Calendar</button>
       </div>
-      <div className="day-tab-bar">
+      <div className="day-tab-bar schedule-day-tabs">
         {[1, 2, 3, 4, 5].map(d => (
           <button
             key={d}
@@ -2531,6 +2735,38 @@ function ScheduleScreen({ initialDay, attendance, timetableByDay, onOpenCalendar
             Day {d}
           </button>
         ))}
+      </div>
+
+      <div className="tt-week-grid" role="grid" aria-label="Week timetable">
+        {[1, 2, 3, 4, 5].map(d => {
+          const dayClasses = groupClasses(getTodayClasses(d, timetableCourses, timetableByDay))
+          const isToday = initialDay !== null && d === initialDay
+          return (
+            <div key={d} role="gridcell" className={`tt-week-day${isToday ? " today" : ""}`}>
+              <button
+                type="button"
+                className="tt-week-day-head"
+                onClick={() => { setManualSelectedDay(d); setExpandedKey(null) }}
+                aria-label={`Show Day ${d} details`}
+              >
+                <span className="tt-week-day-name">Day {d}</span>
+                {isToday && <span className="tt-week-today-chip">Today</span>}
+              </button>
+              <div className="tt-week-classes">
+                {dayClasses.length === 0 && (
+                  <span className="tt-week-empty">No classes</span>
+                )}
+                {dayClasses.map(cls => (
+                  <div key={`${cls.course.code}|${cls.course.type}`} className="tt-week-class">
+                    <span className="tt-week-time">{fmtTimeSlot(cls.timeSlot).start}</span>
+                    <span className="tt-week-title">{cls.course.title}</span>
+                    <span className="tt-week-slot">{cls.slot}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )
+        })}
       </div>
 
       {classes.length === 0 ? (
@@ -3461,37 +3697,47 @@ function ResourcesScreen({ isAdmin }: { isAdmin: boolean }) {
   )
 }
 
-function PortalScreen() {
-  const [username, setUsername] = useState('')
+function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
+  onSnapshot: (snapshot: PortalSnapshot) => void
+  snapshot: PortalSnapshot | null
+  onDisconnected: () => void
+  netId: string
+}) {
   const [password, setPassword] = useState('')
   const [captchaText, setCaptchaText] = useState('')
   const [challenge, setChallenge] = useState<PortalCaptcha | null>(null)
   const [connected, setConnected] = useState<boolean>(() => getPortalToken() !== null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [attendance, setAttendance] = useState<PortalAttendance | null>(null)
-  const [marks, setMarks] = useState<PortalMark[]>([])
-  const [subjectIds, setSubjectIds] = useState<string[]>([])
   const [details, setDetails] = useState<Record<string, PortalMarkComponent[]>>({})
-  const [grades, setGrades] = useState<PortalGradeSummary | null>(null)
-  const [retrievedAt, setRetrievedAt] = useState('')
+  const [drillBusy, setDrillBusy] = useState('')
+  const [telemetryTracker] = useState(() => createTelemetryTracker())
 
-  const fail = (err: unknown) => {
+  useEffect(() => {
+    if (!challenge) return
+    const detach = attachTelemetryListeners(telemetryTracker)
+    return detach
+  }, [challenge, telemetryTracker])
+
+  const fail = useCallback((err: unknown) => {
     const msg = err instanceof Error ? err.message : 'Portal request failed'
     setError(msg)
     if (msg.includes('portal_session_expired')) {
       setConnected(false)
       clearPortalToken()
+      onDisconnected()
     }
-  }
+  }, [onDisconnected])
 
+  // SRM issues a CAPTCHA per login, never per report. Arch keeps the resulting
+  // portal session, so this is a once-per-session step, not a per-sync step.
   const handleStart = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!username.trim()) return
+    if (!netId) return
     setBusy(true)
     setError('')
     try {
-      setChallenge(await startPortalSession(username.trim()))
+      setChallenge(await startPortalSession(netId))
       setCaptchaText('')
     } catch (err) {
       fail(err)
@@ -3506,7 +3752,13 @@ function PortalScreen() {
     setBusy(true)
     setError('')
     try {
-      await submitPortalSession(challenge.attemptId, username.trim(), password, captchaText.trim())
+      const now = Date.now()
+      await submitPortalSession(challenge.attemptId, netId, password, captchaText.trim(), {
+        timeElapsedSec: Math.max(0, Math.floor((now - telemetryTracker.startTime) / 1000)),
+        interactCount:
+          telemetryTracker.mouseMovements + telemetryTracker.mouseClicks + telemetryTracker.keystrokeCount,
+        telemetry: buildTelemetryPayload(telemetryTracker, 'sp.srmist.edu.in'),
+      })
       // Password served its single purpose — drop it from memory immediately.
       setPassword('')
       setChallenge(null)
@@ -3524,29 +3776,24 @@ function PortalScreen() {
     setBusy(true)
     setError('')
     try {
-      const [att, mk, gr] = await Promise.all([
-        fetchPortalReport(PORTAL_FORM.ATTENDANCE),
-        fetchPortalReport(PORTAL_FORM.MARKS),
-        fetchPortalReport(PORTAL_FORM.GRADES),
-      ])
-      setAttendance(parsePortalAttendance(att.html))
-      const parsedMarks = parsePortalMarks(mk.html)
-      setMarks(parsedMarks)
-      setSubjectIds(extractPortalSubjectIds(mk.html))
-      setGrades(parsePortalGrades(gr.html))
-      setRetrievedAt(att.retrievedAt)
+      const next = await fetchPortalSnapshot()
+      onSnapshot(next)
+      const reports = [next.attendance, next.marks, next.grades, next.courseStatus, next.calendar, next.examSlots]
+      if (reports.some((report) => report.state === 'failed')) {
+        setError('Some portal reports could not be read. Arch kept everything that did load.')
+      }
     } catch (err) {
       fail(err)
     } finally {
       setBusy(false)
     }
-  }, [])
+  }, [onSnapshot, fail])
 
   useEffect(() => {
     if (connected) void refreshAll()
   }, [connected, refreshAll])
 
-  const toggleDetails = async (code: string, idx: number) => {
+  const toggleDetails = async (code: string, subjectId: string | undefined) => {
     if (details[code]) {
       setDetails((prev) => {
         const next = { ...prev }
@@ -3555,41 +3802,53 @@ function PortalScreen() {
       })
       return
     }
-    const subjectId = subjectIds[idx]
     if (!subjectId) {
-      setError('Drill-down unavailable for this row (page changed shape)')
+      setError('Drill-down unavailable for this row (the portal page changed shape)')
       return
     }
+    setDrillBusy(code)
     try {
-      const res = await fetchPortalInner(subjectId)
-      setDetails((prev) => ({ ...prev, [code]: parsePortalMarkDetails(res.html) }))
+      const components = await fetchPortalMarkDrilldown(subjectId)
+      setDetails((prev) => ({ ...prev, [code]: components }))
     } catch (err) {
       fail(err)
+    } finally {
+      setDrillBusy('')
     }
   }
 
   const disconnect = () => {
     clearPortalToken()
     setConnected(false)
-    setAttendance(null)
-    setMarks([])
-    setGrades(null)
+    setDetails({})
+    onDisconnected()
   }
+
+  const attendance = snapshot?.attendance ?? null
+  const marks = snapshot?.marks.data ?? []
+  const grades = snapshot?.grades.data ?? null
+  const gradeScale = snapshot?.gradeScale ?? []
+  const courseStatus = snapshot?.courseStatus.data ?? null
+  const calendar = snapshot?.calendar.data ?? null
+  const examSlots = snapshot?.examSlots.data ?? null
+  const subjectIds = snapshot?.subjectIds ?? []
 
   return (
     <>
-      <DesktopPageHeader title="Portal" subtitle="Student Portal · live session" />
+      <DesktopPageHeader title="Student Portal" subtitle="Live session · CAPTCHA sign-in" />
       {!connected ? (
         <form className="card-group" onSubmit={(e) => { void handleStart(e) }}>
           <div className="section-header"><span className="section-title">Connect Student Portal</span></div>
           {error && <div className="profile-alert-note">{error}</div>}
-          <div className="card-row">
-            <span className="card-row-key">NetID</span>
-            <input className="theme-select" value={username} maxLength={40} onChange={(e) => setUsername(e.target.value)} placeholder="NetID only" style={{ flex: 1 }} required />
-          </div>
+          <p className="portal-hint">
+            The Student Portal is the official source for attendance, internal marks, grade history and the academic
+            calendar. Your NetID is <strong>{netId || '—'}</strong> — enter your password and the characters from the
+            image. Arch signs in once and keeps the session, so this is not a per-sync step. The password is sent once
+            and never stored.
+          </p>
           <div className="btn-row">
-            <button type="submit" className="btn-list-item secondary" disabled={busy}>
-              {busy ? 'Contacting portal…' : 'Get CAPTCHA'}
+            <button type="submit" className="btn-list-item secondary" disabled={busy || !netId}>
+              {busy ? 'Contacting portal…' : 'Start portal sign-in'}
             </button>
           </div>
         </form>
@@ -3616,84 +3875,161 @@ function PortalScreen() {
       )}
       {connected && (
         <>
-          <div className="section-header">
-            <span className="section-title">Portal data</span>
-            <span className="card-row-val" style={{ fontSize: 11 }}>{retrievedAt ? `synced ${retrievedAt.slice(0, 19).replace('T', ' ')}` : ''}</span>
+          <div className="portal-status-bar">
+            <span className="portal-status-dot" aria-hidden="true" />
+            <span className="portal-status-text">
+              Student Portal connected{snapshot ? ` · synced ${snapshot.fetchedAt.slice(0, 19).replace('T', ' ')}` : ''}
+            </span>
+            <button type="button" className="source-retry-btn" onClick={() => { void refreshAll() }} disabled={busy}>
+              {busy ? 'Syncing…' : 'Sync now'}
+            </button>
+            <button type="button" className="source-retry-btn" onClick={disconnect}>Disconnect</button>
           </div>
           {error && <div className="profile-alert-note">{error}</div>}
-          <div className="btn-row">
-            <button type="button" className="btn-list-item secondary" disabled={busy} onClick={() => { void refreshAll() }}>
-              {busy ? 'Refreshing…' : 'Refresh portal data'}
-            </button>
-            <button type="button" className="btn-list-item secondary" onClick={disconnect}>
-              Disconnect portal
-            </button>
-          </div>
-          <div className="section-header"><span className="section-title">Attendance · Student Portal</span></div>
-          <div className="card-group">
-            {(!attendance || attendance.courses.length === 0) && (
-              <div className="card-row"><span className="card-row-key">No attendance rows returned</span></div>
-            )}
-            {(attendance?.courses ?? []).map((c) => (
-              <div key={c.code} className="card-row" style={{ alignItems: 'flex-start', flexDirection: 'column', gap: 4 }}>
-                <span className="card-row-key">{c.code} · {c.title}</span>
-                <span className="card-row-val">{c.attendedHours.raw}/{c.maxHours.raw} · {c.percent.raw}% · official portal value</span>
-              </div>
-            ))}
-          </div>
-          {(attendance?.months.length ?? 0) > 0 && (
-            <>
-              <div className="section-header"><span className="section-title">Monthly history</span></div>
-              <div className="card-group">
-                {(attendance?.months ?? []).map((m) => (
-                  <div key={m.monthYear} className="card-row">
-                    <span className="card-row-key">{m.monthYear}</span>
-                    <span className="card-row-val">present {m.present.raw} · absent {m.absent.raw}</span>
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
-          <div className="section-header"><span className="section-title">Internal marks · Student Portal</span></div>
-          <div className="card-group">
-            {marks.length === 0 && (
-              <div className="card-row"><span className="card-row-key">No marks returned</span></div>
-            )}
-            {marks.map((m, idx) => (
-              <div key={m.code} className="card-row" style={{ alignItems: 'flex-start', flexDirection: 'column', gap: 4 }}>
-                <span className="card-row-key">{m.code} · {m.title}</span>
-                <span className="card-row-val">{m.scored.raw} / {m.max.raw} · official portal value</span>
-                <button
-                  type="button" className="btn-list-item secondary" style={{ padding: '4px 10px', fontSize: 12 }}
-                  onClick={() => { void toggleDetails(m.code, idx) }}
-                >
-                  {details[m.code] ? 'Hide tests' : 'View tests'}
-                </button>
-                {(details[m.code] ?? []).map((d, di) => (
-                  <span key={di} className="card-row-val" style={{ fontSize: 12 }}>
-                    {d.enteredOn} · {d.component} · {d.scored.raw} / {d.max.raw}
+
+          <div className="portal-report-grid">
+            <ReportCard title="Attendance" source="Student Portal" state={snapshot?.attendance.state ?? 'empty'}>
+              {(attendance?.data?.courses.length ?? 0) === 0 && <EmptyReport text="No attendance rows returned by the portal." />}
+              {(attendance?.data?.courses ?? []).map((c) => (
+                <div key={c.code} className="report-line">
+                  <span className="report-line-key">{c.code}</span>
+                  <span className="report-line-title">{c.title}</span>
+                  <span className="report-line-val">
+                    {c.attendedHours.raw}/{c.maxHours.raw} hrs · <strong>{c.percent.raw}%</strong>
                   </span>
-                ))}
-              </div>
-            ))}
-          </div>
-          <div className="section-header"><span className="section-title">Grade history · Student Portal</span></div>
-          <div className="card-group">
-            {(grades?.grades.length ?? 0) === 0 && (
-              <div className="card-row"><span className="card-row-key">No grade rows returned</span></div>
-            )}
-            {(grades?.grades ?? []).map((g, gi) => (
-              <div key={`${g.code}-${gi}`} className="card-row">
-                <span className="card-row-key">{g.code} · {g.monthYear}</span>
-                <span className="card-row-val">{g.grade} · {g.credit.raw} cr</span>
-              </div>
-            ))}
-            {grades && (
-              <div className="card-row">
-                <span className="card-row-key">Credits</span>
-                <span className="card-row-val">registered {grades.creditsRegistered.raw} · earned {grades.creditsEarned.raw} · required {grades.creditsRequired.raw}</span>
-              </div>
-            )}
+                </div>
+              ))}
+              {(attendance?.data?.months.length ?? 0) > 0 && (
+                <div className="report-sub">
+                  <div className="report-sub-title">Monthly history</div>
+                  <div className="report-chips">
+                    {(attendance?.data?.months ?? []).map((m) => (
+                      <span key={m.monthYear} className="report-chip">
+                        {m.monthYear} · +{m.present.raw} / -{m.absent.raw}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </ReportCard>
+
+            <ReportCard title="Internal marks" source="Student Portal" state={snapshot?.marks.state ?? 'empty'}>
+              {marks.length === 0 && <EmptyReport text="No internal marks returned by the portal." />}
+              {marks.map((m, idx) => (
+                <div key={m.code} className="report-line report-line-stack">
+                  <div className="report-line-head">
+                    <span className="report-line-key">{m.code}</span>
+                    <span className="report-line-title">{m.title}</span>
+                    <span className="report-line-val"><strong>{m.scored.raw} / {m.max.raw}</strong></span>
+                  </div>
+                  <button
+                    type="button"
+                    className="source-retry-btn"
+                    onClick={() => { void toggleDetails(m.code, subjectIds[idx]) }}
+                    disabled={drillBusy === m.code}
+                  >
+                    {drillBusy === m.code ? 'Loading…' : details[m.code] ? 'Hide tests' : 'View tests'}
+                  </button>
+                  {(details[m.code] ?? []).map((d, di) => (
+                    <div key={di} className="report-drill-row">
+                      <span>{d.enteredOn}</span>
+                      <span>{d.component}</span>
+                      <span>{d.scored.raw} / {d.max.raw}</span>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </ReportCard>
+
+            <ReportCard title="Grade history" source="Student Portal" state={snapshot?.grades.state ?? 'empty'}>
+              {grades && grades.grades.length > 0 ? (
+                <>
+                  <div className="report-stat-row">
+                    <span className="report-stat">registered <strong>{grades.creditsRegistered.raw}</strong></span>
+                    <span className="report-stat">earned <strong>{grades.creditsEarned.raw}</strong></span>
+                    <span className="report-stat">required <strong>{grades.creditsRequired.raw || '—'}</strong></span>
+                  </div>
+                  {grades.grades.map((g, gi) => (
+                    <div key={`${g.code}-${gi}`} className="report-line">
+                      <span className="report-line-key">Sem {g.semester}</span>
+                      <span className="report-line-title">{g.code} · {g.title}</span>
+                      <span className="report-line-val">{g.grade} · {g.credit.raw} cr · {g.monthYear}</span>
+                    </div>
+                  ))}
+                  {gradeScale.length > 0 && (
+                    <div className="report-sub">
+                      <div className="report-sub-title">Grading scale</div>
+                      <div className="report-chips">
+                        {gradeScale.map((b) => (
+                          <span key={b.grade} className="report-chip">
+                            {b.grade} {b.minPercent.raw}–{b.maxPercent.raw}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <EmptyReport text="No grade history returned by the portal." />
+              )}
+            </ReportCard>
+
+            <ReportCard title="Course status" source="Student Portal" state={snapshot?.courseStatus.state ?? 'empty'}>
+              {courseStatus && courseStatus.courses.length > 0 ? (
+                <>
+                  <div className="report-stat-row">
+                    <span className="report-stat">courses <strong>{courseStatus.courses.length}</strong></span>
+                    <span className="report-stat">categories <strong>{courseStatus.categories.length}</strong></span>
+                  </div>
+                  {courseStatus.categories.map((c) => (
+                    <div key={c.category} className="report-line">
+                      <span className="report-line-title">{c.category}</span>
+                      <span className="report-line-val">{c.acquiredCredits.raw} / {c.requiredCredits.raw} cr</span>
+                    </div>
+                  ))}
+                </>
+              ) : (
+                <EmptyReport text="No course status rows returned by the portal." />
+              )}
+            </ReportCard>
+
+            <ReportCard title="Academic calendar" source="Student Portal" state={snapshot?.calendar.state ?? 'empty'}>
+              {calendar && calendar.days.length > 0 ? (
+                <>
+                  <div className="report-stat-row">
+                    <span className="report-stat">days <strong>{calendar.days.length}</strong></span>
+                    <span className="report-stat">working <strong>{calendar.days.filter((d) => d.workingDay).length}</strong></span>
+                    <span className="report-stat">holidays <strong>{calendar.days.filter((d) => !d.workingDay).length}</strong></span>
+                  </div>
+                  {calendar.days.slice(0, 12).map((d) => (
+                    <div key={d.isoDate} className="report-line">
+                      <span className="report-line-key">{d.date}</span>
+                      <span className="report-line-title">{d.weekday} · {d.week.raw}</span>
+                      <span className="report-line-val">
+                        {d.workingDay ? (d.dayOrder ? `Day ${d.dayOrder}` : 'Working day') : (d.remarks || 'Holiday')}
+                      </span>
+                    </div>
+                  ))}
+                  {calendar.days.length > 12 && (
+                    <div className="report-note">Showing 12 of {calendar.days.length} calendar days. The Calendar tab has the full month view.</div>
+                  )}
+                </>
+              ) : (
+                <EmptyReport text="No academic calendar rows returned by the portal." />
+              )}
+            </ReportCard>
+
+            <ReportCard title="Exam time table" source="Student Portal" state={snapshot?.examSlots.state ?? 'empty'}>
+              {examSlots && examSlots.length > 0 ? examSlots.map((s, i) => (
+                <div key={`${s.subjectCode}-${i}`} className="report-line">
+                  <span className="report-line-key">{s.subjectCode}</span>
+                  <span className="report-line-title">{s.subjectTitle}</span>
+                  <span className="report-line-val">{s.dateSession} · Hall {s.hallNo || '—'} · Seat {s.seatNo || '—'}</span>
+                </div>
+              )) : (
+                <EmptyReport text="The portal has no exam time table entries for this account yet." />
+              )}
+            </ReportCard>
           </div>
         </>
       )}
@@ -3701,6 +4037,29 @@ function PortalScreen() {
       <div className="page-spacer" />
     </>
   )
+}
+
+function ReportCard({ title, source, state, children }: {
+  title: string
+  source: string
+  state: PortalReportState
+  children: React.ReactNode
+}) {
+  return (
+    <section className="report-card">
+      <header className="report-card-head">
+        <h3 className="report-card-title">{title}</h3>
+        <span className={`report-state report-state-${state}`}>
+          {state === 'data' ? source : state === 'empty' ? 'empty' : 'failed'}
+        </span>
+      </header>
+      <div className="report-card-body">{children}</div>
+    </section>
+  )
+}
+
+function EmptyReport({ text }: { text: string }) {
+  return <div className="report-empty">{text}</div>
 }
 
 function CookingScreen({ onBack }: { onBack: () => void }) {
@@ -3813,7 +4172,6 @@ export default function App() {
   const bootSnapshot = useMemo(() => loadSessionSnapshot(), [])
   const bootEmail = bootSnapshot?.email ?? ''
   const bootCache = useMemo(() => (bootEmail ? readTabCache(bootEmail) : null), [bootEmail])
-  const bootStudentBatch = bootCache?.studentBatch ?? null
   const bootLastUpdated = useMemo(() => {
     if (!bootCache?.lastUpdatedIso) return null
     const date = new Date(bootCache.lastUpdatedIso)
@@ -3839,7 +4197,7 @@ export default function App() {
           // Mirror what LoginScreen.onSuccess does at minimum: flip loggedIn
           // and let the existing post-login effects rehydrate caches.
           const email = loadSessionSnapshot()?.email ?? loggedEmail
-          if (email) setLoggedEmail(email)
+          if (email) { setLoggedEmail(email); setPortalIdentity(email) }
           setLoggedIn(true)
         }
       } catch { /* fall through to login screen */ }
@@ -3902,12 +4260,16 @@ export default function App() {
   const [calendarError, setCalendarError] = useState('')
   const [attendanceParserStatus, setAttendanceParserStatus] = useState<'ok' | 'structure_mismatch'>('ok')
   const [attendanceParserHint, setAttendanceParserHint] = useState('')
+  const [sourceState, setSourceState] = useState<SourceSyncState>('idle')
+  const [sourceMessage, setSourceMessage] = useState('')
+  const [portalSnapshot, setPortalSnapshot] = useState<PortalSnapshot | null>(null)
+  const [firstLoadPending, setFirstLoadPending] = useState(() => (bootCache?.attendance?.length ?? 0) === 0)
   const [isOffline] = useState(!navigator.onLine)
   const [needUpdate] = useState(false)
   const [timetableByDay, setTimetableByDay] = useState<TimetableByDay>(() => {
-    if (bootCache?.timetableByDay) return bootCache.timetableByDay
-    return fallbackTimetableForBatch(bootStudentBatch)
+    return bootCache?.timetableByDay ?? {}
   })
+  const [registeredCourses, setRegisteredCourses] = useState<RegisteredCourse[]>(() => bootCache?.registeredCourses ?? [])
   const [courseSlotOverrides, setCourseSlotOverrides] = useState<CourseSlotOverrides>(() => bootCache?.courseSlotOverrides ?? {})
   const [notificationCount, setNotificationCount] = useState(0)
   const [adminMetrics, setAdminMetrics] = useState<AdminSelfMetrics | null>(null)
@@ -4097,6 +4459,59 @@ export default function App() {
     setAttendance((prev) => applyCourseSlotOverrides(prev, courseSlotOverrides))
   }, [loggedIn, courseSlotOverrides])
 
+  // Portal snapshot → canonical state. Per product policy the Student Portal is
+  // the official source for attendance and internal marks; Academia supplies the
+  // timetable and (as fallback) the calendar. A portal report that fails never
+  // erases Academia data, and an Academia 403 never erases portal data.
+  const applyPortalSnapshot = useCallback((snapshot: PortalSnapshot) => {
+    setPortalSnapshot(snapshot)
+    const portalCourses = portalAttendanceToCourses(snapshot.attendance.data, courseSlotOverridesRef.current)
+    if (portalCourses.length > 0) {
+      setAttendance((prev) => (prev.length > 0 ? prev : portalCourses))
+      setSourceState('data')
+      setSourceMessage('')
+    }
+    const portalMarks = portalMarksToInternalMarks(snapshot.marks.data ?? [])
+    if (portalMarks.length > 0) {
+      setMarks((prev) => (prev.length > 0 ? prev : portalMarks))
+    }
+    const dayOrder = dayOrderForDate(snapshot, todayIsoDate())
+    if (dayOrder !== null && dayOrderRef.current !== dayOrder) {
+      dayOrderRef.current = dayOrder
+      setDayOrder(dayOrder)
+    }
+  }, [setDayOrder])
+
+  const clearPortalSnapshot = useCallback(() => {
+    setPortalSnapshot(null)
+  }, [])
+
+  // Timetable needs a course list even when attendance is unavailable. Live
+  // attendance rows win (they carry the freshest slot/faculty data); otherwise
+  // the registered-course list parsed from the SRM timetable page is used.
+  const timetableCourses = useMemo<TimetableCourseRef[]>(() => {
+    if (attendance.length > 0) return attendance
+    return registeredCourses.map((course) => ({
+      code: course.code,
+      title: course.title,
+      type: course.type,
+      faculty: course.faculty,
+      slot: course.slot,
+      room: course.room,
+    }))
+  }, [attendance, registeredCourses])
+
+  // Academic year label straight from SRM's own timetable rows (e.g. AY2026-27-ODD).
+  const academicYearLabel = useMemo(() => {
+    const raw = registeredCourses.find((course) => course.academicYear.trim())?.academicYear.trim() ?? ''
+    if (!raw) return student.academicYear.trim() || ''
+    const match = raw.match(/AY\s*(\d{4})[-_](\d{2,4})[-_]?(ODD|EVEN)?/i)
+    if (!match) return raw
+    const year = `${match[1]}-${match[2]}`
+    const term = match[3] ? match[3].toUpperCase() : ''
+    return `AY ${year}${term ? ` · ${term}` : ''}`
+  }, [registeredCourses, student.academicYear])
+
   useEffect(() => {
     if (!loggedIn || !loggedEmail) return
     writeTabCache(loggedEmail, {
@@ -4104,6 +4519,7 @@ export default function App() {
       marks,
       calendarEvents,
       timetableByDay,
+      registeredCourses,
       courseSlotOverrides,
       studentBatch: student.batch > 0 ? student.batch : null,
       dayOrder,
@@ -4111,7 +4527,7 @@ export default function App() {
       savedAt: Date.now(),
       cacheVersion: TAB_CACHE_VERSION,
     })
-  }, [loggedIn, loggedEmail, attendance, marks, calendarEvents, timetableByDay, courseSlotOverrides, student.batch, dayOrder, lastUpdated])
+  }, [loggedIn, loggedEmail, attendance, marks, calendarEvents, timetableByDay, registeredCourses, courseSlotOverrides, student.batch, dayOrder, lastUpdated])
 
   useEffect(() => {
     const root = document.documentElement
@@ -4250,11 +4666,8 @@ export default function App() {
     if (ttResult.status === 'fulfilled') {
       setCourseCredits(ttResult.value.creditsByCode)
       setCourseSlotOverrides(normalizeCourseSlotOverrides(ttResult.value.slotByCourseKey))
-      const detectedBatch = typeof ttResult.value.profilePatch.batch === 'number'
-        ? ttResult.value.profilePatch.batch
-        : null
-      const fallbackTimetable = fallbackTimetableForBatch(detectedBatch)
-      setTimetableByDay(normalizeTimetableByDay(ttResult.value.timetableByDay, fallbackTimetable))
+      setRegisteredCourses(ttResult.value.registeredCourses)
+      setTimetableByDay(normalizeTimetableByDay(ttResult.value.timetableByDay))
       setAttendance((prev) => applyCourseSlotOverrides(
         applyCreditsToAttendance(prev, ttResult.value.creditsByCode),
         ttResult.value.slotByCourseKey,
@@ -4322,6 +4735,9 @@ export default function App() {
     setCalendarError('')
     setAttendanceParserStatus('ok')
     setAttendanceParserHint('')
+    setSourceState('idle')
+    setSourceMessage('')
+    setFirstLoadPending(false)
     setTimetableByDay({})
     setNotificationCount(0)
     setAdminMetrics(null)
@@ -4329,6 +4745,8 @@ export default function App() {
     setAdminMetricsError('')
     setLastUpdated(null)
     setLoggedEmail('')
+    setPortalIdentity(null)
+    setPortalSnapshot(null)
     setLoggedIn(false)
     setScreen('home')
     setDayOrder(null)
@@ -4514,17 +4932,32 @@ export default function App() {
       })
       : Promise.resolve(dayOrderRef.current)
 
-    const [res, dayOrderResult] = await Promise.all([
-      fetchAttendance(),
-      dayOrderPromise,
-    ])
-    setAttendanceParserStatus(res.parserStatus === 'structure_mismatch' ? 'structure_mismatch' : 'ok')
-    setAttendanceParserHint(res.hint ?? '')
+    setSourceState((prev) => (isSourceFailure(prev) ? prev : 'loading'))
+    // The day order lives on the WELCOME page, not the attendance page. Read it
+    // independently so an attendance 403 (or any single-source failure) cannot
+    // discard a day order that SRM already gave us.
+    const attendancePromise = fetchAttendance()
+    attendancePromise.catch(() => { /* handled below; prevents unhandled rejection */ })
+    const dayOrderResult = await dayOrderPromise
     const nextDayOrder = typeof dayOrderResult === 'number' && Number.isFinite(dayOrderResult) ? dayOrderResult : null
     if (dayOrderRef.current !== nextDayOrder) {
       dayOrderRef.current = nextDayOrder
       setDayOrder(nextDayOrder)
     }
+
+    let res: Awaited<ReturnType<typeof fetchAttendance>>
+    try {
+      res = await attendancePromise
+    } catch (err) {
+      const failure = classifySourceError(err)
+      setSourceState(failure.state)
+      setSourceMessage(failure.message)
+      setFirstLoadPending(false)
+      throw err
+    }
+    setFirstLoadPending(false)
+    setAttendanceParserStatus(res.parserStatus === 'structure_mismatch' ? 'structure_mismatch' : 'ok')
+    setAttendanceParserHint(res.hint ?? '')
 
     const nextStudent = mergeStudent(studentRef.current, res.student)
     const nextAttendance = applyCourseSlotOverrides(
@@ -4534,15 +4967,6 @@ export default function App() {
     setAttendance(nextAttendance)
     setMarks(res.marks)
     setStudent(nextStudent)
-    setTimetableByDay((prev) => {
-      if (nextStudent.batch === 1 && isBatch2FallbackTimetable(prev)) {
-        return {}
-      }
-      if (nextStudent.batch === 2 && Object.keys(prev).length === 0) {
-        return cloneDefaultTimetableByDay()
-      }
-      return prev
-    })
     refreshSessionSnapshot()
 
     const nextSnapshot = createAttendanceSnapshot(nextAttendance)
@@ -4561,6 +4985,8 @@ export default function App() {
     }
 
     setLastUpdated(new Date())
+    setSourceState(nextAttendance.length > 0 ? 'data' : 'empty')
+    setSourceMessage('')
     return { dayOrder: nextDayOrder, attendance: nextAttendance }
   }, [sendAttendanceUpdateNotifications, setDayOrder])
 
@@ -4575,7 +5001,7 @@ export default function App() {
       try {
         const synced = await syncAttendanceState({ notifyOnChange: true })
         if (disposed) return
-        const nextDelay = getAdaptiveAttendancePollIntervalMs(synced.dayOrder, synced.attendance, timetableByDay)
+        const nextDelay = getAdaptiveAttendancePollIntervalMs(synced.dayOrder, timetableCourses, timetableByDay)
         pollRef.current = window.setTimeout(() => { void runPoll() }, nextDelay)
       } catch (err) {
         const msg = (err as Error).message ?? ''
@@ -4612,7 +5038,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', wakePoll)
       window.removeEventListener('focus', wakePoll)
     }
-  }, [loggedIn, isOffline, syncAttendanceState, clearPollTimer, resetUserSessionState, handleSessionExpired, timetableByDay])
+  }, [loggedIn, isOffline, syncAttendanceState, clearPollTimer, resetUserSessionState, handleSessionExpired, timetableByDay, timetableCourses])
 
   // Academic planner calendar — fetch on demand when screen opens
   useEffect(() => {
@@ -4703,8 +5129,8 @@ export default function App() {
       setMarks(cache?.marks ?? [])
       setCalendarEvents(cache?.calendarEvents ?? [])
       setCourseSlotOverrides(cache?.courseSlotOverrides ?? {})
-      const fallbackTimetable = fallbackTimetableForBatch(cache?.studentBatch ?? null)
-      setTimetableByDay(cache?.timetableByDay ?? fallbackTimetable)
+      setTimetableByDay(cache?.timetableByDay ?? {})
+      setRegisteredCourses(cache?.registeredCourses ?? [])
       if (cache?.lastUpdatedIso) {
         const restored = new Date(cache.lastUpdatedIso)
         setLastUpdated(Number.isNaN(restored.getTime()) ? null : restored)
@@ -4715,7 +5141,11 @@ export default function App() {
       dayOrderSyncedAtRef.current = 0
       attendanceSnapshotRef.current = null
       pollInFlightRef.current = false
+      setSourceState('idle')
+      setSourceMessage('')
+      setFirstLoadPending(attendance.length === 0)
       setLoggedEmail(email)
+      setPortalIdentity(email)
       setLoggedIn(true)
       try {
         const notice = sessionStorage.getItem('arch.loginNotice')
@@ -4891,13 +5321,16 @@ export default function App() {
             student={student}
             fallbackName={fallbackName}
             attendance={attendance}
+            timetableCourses={timetableCourses}
             timetableByDay={timetableByDay}
             refreshing={refreshing}
             onRefresh={handleRefresh}
             dayOrder={dayOrder}
             onDayOrderChange={setDayOrder}
             lastUpdated={lastUpdated}
-            dataLoading={loggedIn && attendance.length === 0 && lastUpdated === null}
+            dataLoading={loggedIn && firstLoadPending && attendance.length === 0}
+            sourceState={sourceState}
+            sourceMessage={sourceMessage}
             onOpenCooking={() => setScreen('cooking')}
           />
         )}
@@ -4906,14 +5339,20 @@ export default function App() {
             attendance={attendance}
             parserStatus={attendanceParserStatus}
             parserHint={attendanceParserHint}
+            sourceState={sourceState}
+            sourceMessage={sourceMessage}
+            loading={loggedIn && firstLoadPending && attendance.length === 0}
+            refreshing={refreshing}
+            onRetry={handleRefresh}
           />
         )}
         {screen === "schedule" && (
           <ScheduleScreen
             key={dayOrder ?? 'none'}
             initialDay={dayOrder}
-            attendance={attendance}
+            timetableCourses={timetableCourses}
             timetableByDay={timetableByDay}
+            academicYearLabel={academicYearLabel}
             onOpenCalendar={() => setScreen('calendar')}
           />
         )}
@@ -4929,7 +5368,14 @@ export default function App() {
         {screen === "mess" && <MessScreen />}
         {screen === "community" && <CommunityScreen isAdmin={showAdminMetrics} />}
         {screen === "resources" && <ResourcesScreen isAdmin={showAdminMetrics} />}
-        {screen === "portal" && <PortalScreen />}
+        {screen === "portal" && (
+          <PortalScreen
+            onSnapshot={applyPortalSnapshot}
+            snapshot={portalSnapshot}
+            onDisconnected={clearPortalSnapshot}
+            netId={loggedEmail.split('@')[0] ?? ''}
+          />
+        )}
         {screen === "profile" && (
           <ProfileScreen
             student={student}
@@ -5012,6 +5458,30 @@ export default function App() {
                 </div>
               </div>
             </div>
+            {menuFloatingItems.length > 0 && (
+              <nav className="sidebar-more-section" aria-label="More sections">
+                <div className="sidebar-more-label">More</div>
+                {menuFloatingItems.map((item) => {
+                  const Icon = item.icon
+                  const isActive = screen === item.key
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      className={`expandable-nav-btn sidebar-more-item${isActive ? ' active' : ''}`}
+                      onClick={() => setScreen(item.key as Screen)}
+                      aria-current={isActive ? 'page' : undefined}
+                    >
+                      <Icon size={17} strokeWidth={2} />
+                      <span className="expandable-nav-label">{item.title}</span>
+                      {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
+                        <span className="expandable-nav-badge">{item.badgeCount}</span>
+                      )}
+                    </button>
+                  )
+                })}
+              </nav>
+            )}
             <div ref={globalQuickMenuRef} className={`global-smooth-menu${globalQuickMenuOpen ? ' open' : ''}`}>
               <button
                 className="global-smooth-trigger"
