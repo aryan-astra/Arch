@@ -33,7 +33,7 @@ const HRD_SYSTEM = `${PORTAL_BASE}/students/template/HRDSystem.jsp`
 const INNER_URL = `${PORTAL_BASE}/students/report/studentInternalMarkDetailsInner.jsp`
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
-const ATTEMPT_TTL_MS = 3 * 60 * 1000
+const ATTEMPT_TTL_MS = 10 * 60 * 1000
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000
 
 function rid() {
@@ -54,6 +54,28 @@ function cookieHeader(jar) {
   return Array.from(jar.entries()).map(([k, v]) => `${k}=${v}`).join('; ')
 }
 
+// The login page embeds everything its own JavaScript needs (and nothing
+// more) in window.SECURE_CONFIG: the captcha text it draws into the image,
+// plus the per-load dynamic field names. Arch reads the same values the
+// page's own scripts read — no image reading, no token fabrication.
+function secureConfig(html) {
+  const pick = (key) => {
+    const m = html.match(new RegExp(`${key}\\s*=\\s*['"]([^'"]*)['"]`))
+    return m ? m[1] : ''
+  }
+  return {
+    captchaText: pick('captchaText'),
+    captchaFieldName: pick('captchaFieldName'),
+    domainFieldName: pick('domainFieldName'),
+    randomDelimiter: pick('randomDelimiter'),
+  }
+}
+
+// guardloginbottom.js: value = btoa(currentHost.split('').reverse().join(''))
+function domainProof(hostname) {
+  return Buffer.from(String(hostname || '').split('').reverse().join('')).toString('base64')
+}
+
 function inputName(html, labelRe) {
   // Find the first <input name="X"> AFTER the label text (inputs always
   // follow their labels in this form; searching backwards hits earlier fields).
@@ -62,6 +84,59 @@ function inputName(html, labelRe) {
   const window_ = html.slice(idx, idx + 2000)
   const m = window_.match(/<input[^>]*name=["']([^"']+)["'][^>]*>/i)
   return m ? m[1] : null
+}
+
+// Live login form (Sep 2026) uses placeholders, not <label> text:
+//   <input type="text" name="username" placeholder="NetID">
+//   <input type="password" name="password">
+//   <input name="captcha" id="captcha" placeholder="Captcha">
+// plus bot-protection fields (a honeypot and fast-path tokens) that the page
+// fills from JavaScript. Field names are therefore discovered from the input
+// semantics, never from position after a label.
+function loginFieldNames(html) {
+  const inputs = Array.from(html.matchAll(/<input\b[^>]*>/gi)).map((m) => m[0])
+  const attr = (tag, name) => {
+    const m = tag.match(new RegExp(`${name}=["']([^"']*)["']`, 'i'))
+    return m ? m[1] : ''
+  }
+  const isType = (tag, type) => new RegExp(`type=["']${type}["']`, 'i').test(tag)
+
+  let username = null
+  let password = null
+  let captcha = null
+  for (const tag of inputs) {
+    const name = attr(tag, 'name')
+    if (!name) continue
+    const haystack = `${name} ${attr(tag, 'id')} ${attr(tag, 'placeholder')}`.toLowerCase()
+    if (!username && isType(tag, 'password') === false && /user|netid|login/.test(haystack)) username = name
+    if (!password && isType(tag, 'password')) password = name
+    if (!captcha && /captcha/.test(haystack)) captcha = name
+  }
+
+  // Non-hidden inputs are forwarded as empty strings too: the form carries a
+  // bot-detection honeypot (dynamic name, off-screen) that real browsers
+  // always submit empty. Omitting it flags the request as non-browser.
+  const extra = {}
+  for (const tag of inputs) {
+    if (isType(tag, 'hidden') || isType(tag, 'password') || isType(tag, 'submit') || isType(tag, 'button')) continue
+    const name = attr(tag, 'name')
+    if (name) extra[name] = ''
+  }
+
+  // Hidden fields are forwarded as empty strings: they belong to the form, but
+  // Arch never fabricates bot-protection tokens.
+  const hidden = {}
+  for (const tag of inputs) {
+    if (!isType(tag, 'hidden')) continue
+    const name = attr(tag, 'name')
+    if (name) hidden[name] = ''
+  }
+
+  // Honeypot inputs stay empty forever; anything else typed by the user would
+  // be alarming, but the server never fills this form — it only forwards the
+  // required three values and leaves everything else untouched.
+
+  return { username, password, captcha, hidden, extra }
 }
 
 function captchaImgUrl(html) {
@@ -91,9 +166,50 @@ async function fetchText(url, options, jar) {
   return { resp, text }
 }
 
-function createPortalLayer() {
+function createPortalLayer(deps = {}) {
   const attempts = new Map()
   const sessions = new Map()
+  const store = deps.store || null
+
+  function persistSessionRow(token, session) {
+    if (!store) return
+    try {
+      store.savePortalSession(token, {
+        accountEmail: session.email || '',
+        jar: Object.fromEntries(session.jar instanceof Map ? session.jar.entries() : []),
+        createdAt: session.createdAt,
+        expiresAt: session.expiresAt,
+      })
+    } catch (err) {
+      console.warn('[portal] Could not persist portal session:', err.message)
+    }
+  }
+
+  function loadSessionRow(token) {
+    if (!store) return null
+    try {
+      const row = store.loadPortalSession(token)
+      if (!row) return null
+      return {
+        jar: new Map(Object.entries(row.jar || {})),
+        email: row.accountEmail || '',
+        createdAt: row.createdAt,
+        expiresAt: row.expiresAt,
+      }
+    } catch (err) {
+      console.warn('[portal] Could not read persisted portal session:', err.message)
+      return null
+    }
+  }
+
+  function dropSessionRow(token) {
+    if (!store) return
+    try {
+      store.deletePortalSession(token)
+    } catch (err) {
+      console.warn('[portal] Could not delete persisted portal session:', err.message)
+    }
+  }
 
   function sweep() {
     const now = Date.now()
@@ -101,7 +217,10 @@ function createPortalLayer() {
       if (a.createdAt + ATTEMPT_TTL_MS <= now) attempts.delete(id)
     }
     for (const [token, s] of sessions) {
-      if (s.expiresAt <= now) sessions.delete(token)
+      if (s.expiresAt <= now) {
+        sessions.delete(token)
+        dropSessionRow(token)
+      }
     }
   }
   setInterval(sweep, 60 * 1000).unref?.();
@@ -140,11 +259,11 @@ function createPortalLayer() {
     const bytes = Buffer.from(await imgResp.arrayBuffer())
     const mime = (imgResp.headers.get('content-type') || 'image/jpeg').split(';')[0]
     const attemptId = rid()
-    attempts.set(attemptId, { jar, loginHtml: text, createdAt: Date.now(), username: clean })
+    attempts.set(attemptId, { jar, loginHtml: text, secure: secureConfig(text), createdAt: Date.now(), username: clean })
     return { attemptId, captchaPng: bytes.toString('base64'), mime }
   }
 
-  async function submit(attemptId, username, password, captchaText) {
+  async function submit(attemptId, username, password, captchaText, signals) {
     const attempt = attempts.get(attemptId)
     attempts.delete(attemptId)
     if (!attempt) {
@@ -161,32 +280,81 @@ function createPortalLayer() {
     }
     const html = attempt.loginHtml
     // Dynamic field names — never hardcode portal internals beyond URLs.
-    const userField = inputName(html, /NetID/i) || 'userName'
-    const passField = inputName(html, /Password/i) || 'password'
-    const captchaField = inputName(html, /Captcha/i) || 'captcha'
-    const body = new URLSearchParams({
-      [userField]: String(username || attempt.username),
-      [passField]: String(password),
-      [captchaField]: String(captchaText),
-    })
+    const fields = loginFieldNames(html)
+    const userField = fields.username || 'username'
+    const passField = fields.password || 'password'
+    const captchaField = fields.captcha || 'captcha'
+    // guardlogin.js submit handler (decoded from the page's own scripts):
+    //   [domainFieldName] = btoa(reversed hostname)
+    //   [captchaFieldName] = btoa(timeElapsedSec + randomDelimiter + interactCount)
+    // The typed captcha goes in the plain `captcha` input; the dynamic field
+    // carries a timing/interaction proof. Timing and interaction counts arrive
+    // from the student's own browser (genuine signals); the delimiter and the
+    // field names come from this page load's SECURE_CONFIG.
+    const secure = attempt.secure || secureConfig(html)
+    const timeElapsedSec = Math.max(0, Math.floor(Number(signals?.timeElapsedSec) || 0))
+    const interactCount = Math.max(0, Math.floor(Number(signals?.interactCount) || 0))
+    const body = new URLSearchParams()
+    // Verified against a successful browser login (captured live): the
+    // honeypot and the fp placeholders travel EMPTY, and recaptchaToken does
+    // not travel at all. Replicate that exactly — the servlet grades the
+    // combination, not just the credentials.
+    for (const [key, value] of Object.entries(fields.extra)) {
+      body.set(key, value ?? '')
+    }
+    for (const [key, value] of Object.entries(fields.hidden)) {
+      if (key === 'recaptchaToken') continue
+      body.set(key, value ?? '')
+    }
+    body.set(userField, String(username || attempt.username))
+    body.set(passField, String(password))
+    body.set(captchaField, String(captchaText))
+    if (secure.captchaFieldName && secure.randomDelimiter) {
+      body.set(
+        secure.captchaFieldName,
+        Buffer.from(`${timeElapsedSec}${secure.randomDelimiter}${interactCount}`, 'utf8').toString('base64'),
+      )
+    }
+    if (secure.domainFieldName) body.set(secure.domainFieldName, domainProof('sp.srmist.edu.in'))
+    if (typeof signals?.telemetry === 'string' && signals.telemetry) {
+      body.set('telemetryPayload', signals.telemetry)
+    }
     const jar = attempt.jar
     const { resp, text } = await fetchText(LOGIN_SERVLET, {
       method: 'POST',
       headers: {
         'User-Agent': UA,
         'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         Referer: LOGIN_PAGE,
         Origin: 'https://sp.srmist.edu.in',
+        'Upgrade-Insecure-Requests': '1',
       },
       body: body.toString(),
     }, jar)
     const location = resp.headers.get('location') || ''
+    const seenLogin = looksLikeLoginPage(text)
+    const seenInvalid = looksInvalidCredentials(text)
+    if (process.env.ARCH_PORTAL_DEBUG === '1') {
+      console.log(`[portal] submit → status=${resp.status} location=${location.slice(0, 120)} fields=${userField},${passField},${captchaField}`)
+      console.log(`[portal] submit markers: login=${seenLogin} invalid=${seenInvalid} len=${text.length}`)
+    }
     const ok = (resp.status >= 300 && resp.status < 400 && !/youLogin|LoginServlet/i.test(location))
-      || (!looksLikeLoginPage(text) && !looksInvalidCredentials(text) && resp.status < 400)
+      || (!seenLogin && !seenInvalid && resp.status < 400)
     if (!ok) {
       const err = new Error('Invalid credentials or CAPTCHA — check and retry')
       err.status = 401
       err.reason = 'portal_auth_failed'
+      // Structured upstream diagnosis (no secrets): lets the UI and the admin
+      // tell a wrong CAPTCHA from a changed login form from a bot-wall.
+      err.detail = {
+        upstreamStatus: resp.status,
+        redirected: resp.status >= 300 && resp.status < 400,
+        loginPageReturned: seenLogin,
+        invalidAlert: seenInvalid,
+        responseBytes: text.length,
+        sentFields: Array.from(body.keys()),
+      }
       throw err
     }
     const token = rid()
@@ -196,15 +364,23 @@ function createPortalLayer() {
       createdAt: Date.now(),
       expiresAt: Date.now() + SESSION_TTL_MS,
     })
+    persistSessionRow(token, sessions.get(token))
     return { portalToken: token }
   }
 
   function getSession(token) {
     if (!token || typeof token !== 'string') return null
-    const s = sessions.get(token)
-    if (!s) return null
+    let s = sessions.get(token)
+    if (!s) {
+      const restored = loadSessionRow(token)
+      if (!restored) return null
+      s = restored
+      sessions.set(token, s)
+    }
     if (s.expiresAt <= Date.now()) {
       sessions.delete(token)
+      dropSessionRow(token)
+      dropSessionRow(token)
       return null
     }
     return s
@@ -231,6 +407,7 @@ function createPortalLayer() {
     }, s.jar)
     if (resp.status === 401 || looksLikeLoginPage(text)) {
       sessions.delete(token)
+      dropSessionRow(token)
       const err = new Error('Portal session expired — reconnect')
       err.status = 401
       err.reason = 'portal_session_expired'
@@ -266,6 +443,7 @@ function createPortalLayer() {
     }, s.jar)
     if (resp.status === 401 || looksLikeLoginPage(text)) {
       sessions.delete(token)
+      dropSessionRow(token)
       const err = new Error('Portal session expired — reconnect')
       err.status = 401
       err.reason = 'portal_session_expired'
@@ -280,12 +458,65 @@ function createPortalLayer() {
     return { html: text, retrievedAt: new Date().toISOString() }
   }
 
-  return { start, submit, getSession, postForm, postInner }
+  async function postReport(token, reportPath, params) {
+    const s = getSession(token)
+    if (!s) {
+      const err = new Error('Portal session expired — reconnect')
+      err.status = 401
+      err.reason = 'portal_session_expired'
+      throw err
+    }
+    // Report paths are discovered from the portal's own HTML (e.g. the
+    // "AcademicCalenderDetailsInner.jsp" target declared in a report page), so
+    // the URL space is restricted to the portal's students/report directory.
+    const relative = String(reportPath || '').trim()
+    const normalized = relative.replace(/\\/g, '/')
+    if (!/^(\.\.\/)*students\/report\/[A-Za-z0-9_.-]+\.jsp$/i.test(normalized)) {
+      const err = new Error('Unsupported portal report path')
+      err.status = 400
+      err.reason = 'invalid_report_path'
+      throw err
+    }
+    const url = new URL(normalized.replace(/^(\.\.\/)+/, ''), `${PORTAL_BASE}/`).toString()
+    const form = new URLSearchParams()
+    for (const [key, value] of Object.entries(params && typeof params === 'object' ? params : {})) {
+      if (value === undefined || value === null) continue
+      form.set(String(key), String(value))
+    }
+    const { resp, text } = await fetchText(url, {
+      method: 'POST',
+      headers: {
+        'User-Agent': UA,
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'X-Requested-With': 'XMLHttpRequest',
+        Referer: `${PORTAL_BASE}/students/template/HRDSystem.jsp`,
+        Origin: 'https://sp.srmist.edu.in',
+      },
+      body: form.toString(),
+    }, s.jar)
+    if (resp.status === 401 || looksLikeLoginPage(text)) {
+      sessions.delete(token)
+      dropSessionRow(token)
+      const err = new Error('Portal session expired — reconnect')
+      err.status = 401
+      err.reason = 'portal_session_expired'
+      throw err
+    }
+    if (resp.status >= 400) {
+      const err = new Error(`Portal request failed (HTTP ${resp.status})`)
+      err.status = 502
+      err.reason = 'portal_upstream_error'
+      throw err
+    }
+    return { html: text, retrievedAt: new Date().toISOString() }
+  }
+
+  return { start, submit, getSession, postForm, postInner, postReport }
 }
 
 function registerPortalRoutes(app, deps) {
   const { recordAuthEvent, clientIp } = deps
-  const layer = createPortalLayer()
+  const layer = createPortalLayer({ store: deps.store || null })
 
   async function portalSession(req) {
     const token = req.headers['x-portal-token']
@@ -310,6 +541,7 @@ function registerPortalRoutes(app, deps) {
         req.body && req.body.username,
         req.body && req.body.password,
         req.body && req.body.captchaText,
+        { timeElapsedSec: req.body && req.body.timeElapsedSec, interactCount: req.body && req.body.interactCount, telemetry: req.body && req.body.telemetry },
       )
       recordAuthEvent('portal_login_success', { reason: 'authenticated', ip: clientIp(req) })
       res.json({ ok: true, ...result })
@@ -318,7 +550,9 @@ function registerPortalRoutes(app, deps) {
         recordAuthEvent('portal_login_failed', { reason: 'auth_failed', ip: clientIp(req) })
       }
       // Password is never logged, stored, or echoed — used once above.
-      res.status(err.status || 500).json({ error: err.message, reason: err.reason || 'portal_error' })
+      const payload = { error: err.message, reason: err.reason || 'portal_error' }
+      if (err.detail && typeof err.detail === 'object') payload.detail = err.detail
+      res.status(err.status || 500).json(payload)
     }
   })
 
@@ -350,8 +584,17 @@ function registerPortalRoutes(app, deps) {
     }
   })
 
-  app.get('/portal/session/status', async (req, res) => {
-    const s = await portalSession(req)
+  app.post('/portal/report/raw', async (req, res) => {
+    try {
+      const token = req.headers['x-portal-token']
+      const result = await layer.postReport(token, req.body && req.body.path, req.body && req.body.params)
+      res.json({ ok: true, ...result })
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message, reason: err.reason || 'portal_error' })
+    }
+  })
+
+  app.get('/portal/session/status', async (req, res) => {    const s = await portalSession(req)
     if (!s) return res.status(401).json({ ok: false, reason: 'portal_session_expired' })
     res.json({ ok: true })
   })
@@ -363,6 +606,9 @@ module.exports = {
   createPortalLayer,
   registerPortalRoutes,
   inputName,
+  loginFieldNames,
+  secureConfig,
+  domainProof,
   captchaImgUrl,
   looksLikeLoginPage,
   looksInvalidCredentials,

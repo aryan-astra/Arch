@@ -64,6 +64,19 @@ CREATE TABLE IF NOT EXISTS notification_events (
   kind TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'generated',
   payload TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL
 );
+-- Source sessions survive a local server restart so "npm run dev" does not log
+-- the student out of their own machine. Same shape as the in-memory record.
+CREATE TABLE IF NOT EXISTS source_sessions (
+  token TEXT PRIMARY KEY, email TEXT NOT NULL DEFAULT '', payload TEXT NOT NULL,
+  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS source_sessions_expiry_idx ON source_sessions(expires_at);
+CREATE TABLE IF NOT EXISTS portal_sessions (
+  token TEXT PRIMARY KEY, account_email TEXT NOT NULL DEFAULT '',
+  jar TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS portal_sessions_expiry_idx ON portal_sessions(expires_at);
 `
 
 function openDb(dbPath) {
@@ -84,4 +97,46 @@ function openDb(dbPath) {
   return db
 }
 
-module.exports = { openDb, SCHEMA_VERSION }
+// Durable source-session helpers. The SRM cookies / portal JSESSIONID jar live
+// here so a local server restart does not force a new CAPTCHA or re-login.
+function makeSessionStore(db) {
+  if (!db) return null
+  return {
+    savePortalSession(token, { accountEmail, jar, createdAt, expiresAt }) {
+      db.prepare(
+        'INSERT INTO portal_sessions (token, account_email, jar, created_at, expires_at) VALUES (?, ?, ?, ?, ?) ' +
+        'ON CONFLICT(token) DO UPDATE SET account_email = excluded.account_email, jar = excluded.jar, ' +
+        'created_at = excluded.created_at, expires_at = excluded.expires_at',
+      ).run(token, accountEmail || '', JSON.stringify(jar || {}), createdAt, expiresAt)
+    },
+    loadPortalSession(token) {
+      const row = db.prepare('SELECT account_email, jar, created_at, expires_at FROM portal_sessions WHERE token = ?').get(token)
+      if (!row) return null
+      if (Number(row.expires_at) <= Date.now()) {
+        db.prepare('DELETE FROM portal_sessions WHERE token = ?').run(token)
+        return null
+      }
+      let jar = {}
+      try {
+        jar = JSON.parse(row.jar || '{}')
+      } catch {
+        jar = {}
+      }
+      return {
+        accountEmail: row.account_email || '',
+        jar,
+        createdAt: Number(row.created_at),
+        expiresAt: Number(row.expires_at),
+      }
+    },
+    deletePortalSession(token) {
+      db.prepare('DELETE FROM portal_sessions WHERE token = ?').run(token)
+    },
+    countSessions() {
+      const row = db.prepare('SELECT COUNT(*) AS n FROM source_sessions WHERE expires_at > ?').get(Date.now())
+      return Number(row?.n || 0)
+    },
+  }
+}
+
+module.exports = { openDb, makeSessionStore, SCHEMA_VERSION }
