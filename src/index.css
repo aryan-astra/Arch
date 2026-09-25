@@ -4862,6 +4862,16 @@ p.login-title-big,
 }
 .source-retry-btn:disabled { opacity: 0.5; cursor: progress; }
 .source-retry-btn:active:not(:disabled) { opacity: 0.7; }
+.source-portal-btn {
+  background: var(--ink-0);
+  color: var(--white);
+  border-color: var(--ink-0);
+}
+.source-failure-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
 .source-stale-strip {
   margin: 0 16px 12px;
   padding: 9px 8px 9px 12px;
