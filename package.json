@@ -23,6 +23,7 @@
     "axios-cookiejar-support": "^6.0.5",
     "class-variance-authority": "^0.7.1",
     "cors": "^2.8.6",
+    "ddddocr-node": "^2.3.0",
     "express": "^5.2.1",
     "framer-motion": "^12.35.2",
     "gsap": "^3.15.0",

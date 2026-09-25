@@ -24,6 +24,12 @@ const portal = require('../portal.cjs') as {
   looksInvalidCredentials: (html: string) => boolean
   funShowTarget: (html: string) => { iden: string; path: string } | null
   shellHiddenValue: (html: string, id: string) => string
+  mergeCaptchaReads: (primary: string, beta: string) => {
+    text: string
+    confident: boolean
+    agreed: boolean
+  } | null
+  withFreshCaptchaTs: (imgUrl: string) => string
 }
 
 // Sanitized shape of the live login page (field names/values fictitious).
@@ -136,5 +142,37 @@ describe('portal login helpers', () => {
       iden: '3',
       path: 'https://evil.example/x.jsp',
     })
+  })
+
+  it('merges dual-model captcha reads into a confident solve', () => {
+    // Agreed at the observed 6 glyphs → confident, beta read wins the tie.
+    expect(portal.mergeCaptchaReads('qbaz77', 'qbaz77')).toEqual({
+      text: 'qbaz77',
+      confident: true,
+      agreed: true,
+    })
+    // Agreed but short (the measured digit-drop read) → keep retrying.
+    expect(portal.mergeCaptchaReads('2cwj7', '2cwj7')).toMatchObject({
+      confident: false,
+      agreed: true,
+    })
+    // Disagreement → not confident; the longer read survives as fallback.
+    expect(portal.mergeCaptchaReads('2cwj7', '2cw7j7')).toEqual({
+      text: '2cw7j7',
+      confident: false,
+      agreed: false,
+    })
+    // One empty read still yields a usable fallback.
+    expect(portal.mergeCaptchaReads('qba77', '')).toMatchObject({ text: 'qba77' })
+    expect(portal.mergeCaptchaReads('', 'qba77')).toMatchObject({ text: 'qba77' })
+    expect(portal.mergeCaptchaReads('', '')).toBeNull()
+    // Non-alphanumeric noise from exotic images never reaches the attempt.
+    expect(portal.mergeCaptchaReads('qB!Az77', 'qBAz77')).toMatchObject({ text: 'qBAz77' })
+  })
+
+  it('cache-busters captcha image urls for regeneration', () => {
+    const fresh = portal.withFreshCaptchaTs('https://sp.srmist.edu.in/cap.png?ts=1&token=abc')
+    expect(fresh).toMatch(/^https:\/\/sp\.srmist\.edu\.in\/cap\.png\?ts=\d{13}&token=abc$/)
+    expect(portal.withFreshCaptchaTs('not a url')).toBe('not a url')
   })
 })

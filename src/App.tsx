@@ -3828,8 +3828,11 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
     setBusy(true)
     setError('')
     try {
-      setChallenge(await startPortalSession(netId))
-      setCaptchaText('')
+      const challengeResponse = await startPortalSession(netId)
+      setChallenge(challengeResponse)
+      // Server solved the image at generation time — prefill so login is
+      // username + password; the field stays editable if the OCR read was off.
+      setCaptchaText(challengeResponse.captchaText ?? '')
     } catch (err) {
       fail(err)
     } finally {
@@ -3947,7 +3950,7 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
       {challenge && (
         <form className="card-group" onSubmit={(e) => { void handleSubmit(e) }}>
           <div className="card-row" style={{ justifyContent: 'center' }}>
-            <img src={`data:${challenge.mime};base64,${challenge.captchaPng}`} alt="Portal CAPTCHA — type the characters you see" style={{ borderRadius: 8 }} />
+            <img src={`data:${challenge.mime};base64,${challenge.captchaPng}`} alt="Portal CAPTCHA — pre-filled automatically; check it against the image" style={{ borderRadius: 8 }} />
           </div>
           <div className="card-row">
             <span className="card-row-key">Password</span>
@@ -3955,7 +3958,7 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
           </div>
           <div className="card-row">
             <span className="card-row-key">CAPTCHA</span>
-            <input className="theme-select" value={captchaText} maxLength={12} onChange={(e) => setCaptchaText(e.target.value)} placeholder="Characters above" style={{ flex: 1 }} required autoComplete="off" />
+            <input className="theme-select" value={captchaText} maxLength={12} onChange={(e) => setCaptchaText(e.target.value)} placeholder="Type the characters above" style={{ flex: 1 }} required autoComplete="off" />
           </div>
           <div className="btn-row">
             <button type="submit" className="btn-list-item secondary" disabled={busy}>
