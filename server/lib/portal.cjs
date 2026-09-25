@@ -14,7 +14,9 @@
  *     Success = landing off LoginServlet without the Invalid-credentials
  *     alert. The password is used once and never stored.
  *  3. Authenticated fetches use the stored JSESSIONID jar:
- *     POST /portal/report { formId } (menu navigation via hdnFormId)
+ *     POST /portal/report { formId } (menu navigation; the returned shell's
+ *     funShow loader is followed server-side so callers get the content
+ *     fragment — the shell itself carries no report data)
  *     POST /portal/inner { subjectId } (mark drill-down)
  *     Responses are raw upstream HTML for the frontend's tested parsers.
  *
@@ -78,13 +80,18 @@ function domainProof(hostname) {
 
 // The captcha image is fetched by the page's own scripts via XHR (hence the
 // blob: URL), carrying X-Domain-Proof: btoa(<page nonce> + ':' + hostname).
-// The nonce comes from the login HTML (fpNonce hidden input). Without this
+// Verified against a successful browser capture: the nonce is
+// window.SECURE_CONFIG.nonce (the object literal in the page HEAD) — NOT the
+// fpNonce hidden input, which is a different UUID. Without (or with the wrong)
 // header the servlet serves an image whose text is never bound to the
 // session — every submit then fails no matter what was read.
 function pageNonce(html) {
-  const m = html.match(/<input[^>]*id=["']fpNonce["'][^>]*value=["']([^"']+)["']/i)
+  const cfg = html.match(/SECURE_CONFIG\s*=\s*\{[^}]*\}/i)
+  const fromCfg = cfg && cfg[0].match(/nonce\s*:\s*['"]([^'"]+)['"]/i)
+  if (fromCfg?.[1]) return fromCfg[1]
+  const fp = html.match(/<input[^>]*id=["']fpNonce["'][^>]*value=["']([^"']+)["']/i)
     || html.match(/<input[^>]*value=["']([^"']+)["'][^>]*id=["']fpNonce["']/i)
-  if (m?.[1]) return m[1]
+  if (fp?.[1]) return fp[1]
   const c = html.match(/<input[^>]*id=["']challengeId["'][^>]*value=["']([^"']+)["']/i)
     || html.match(/<input[^>]*value=["']([^"']+)["'][^>]*id=["']challengeId["']/i)
   return c?.[1] || ''
@@ -174,6 +181,29 @@ function looksLikeLoginPage(html) {
 
 function looksInvalidCredentials(html) {
   return /Invalid credentials/i.test(html || '')
+}
+
+// Menu navigation (HRDSystem.jsp + hdnFormId) returns a 35KB SHELL that holds
+// no report data: the portal's own page then calls
+//   funShow(<iden>, '../../students/report/<Name>.jsp')
+// which AJAX-posts { iden, filter, hdnFormDetails, csrfPreventionSalt } to a
+// dedicated content JSP. Verified against a live capture — the shell for
+// attendance/marks contains no table at all. This helper finds that loader.
+function funShowTarget(html) {
+  const m = String(html || '').match(/funShow\(\s*(\d+)\s*,\s*['"]([^'"]+)['"]\s*\)/)
+  if (!m) return null
+  return { iden: m[1], path: m[2] }
+}
+
+// Hidden input values the loader copies into its POST body.
+function shellHiddenValue(html, id) {
+  const s = String(html || '')
+  const byId = s.match(new RegExp(`<input[^>]*id=["']${id}["'][^>]*value=["']([^"']*)["']`, 'i'))
+    || s.match(new RegExp(`<input[^>]*value=["']([^"']*)["'][^>]*id=["']${id}["']`, 'i'))
+  if (byId) return byId[1]
+  const byName = s.match(new RegExp(`<input[^>]*name=["']${id}["'][^>]*value=["']([^"']*)["']`, 'i'))
+    || s.match(new RegExp(`<input[^>]*value=["']([^"']*)["'][^>]*name=["']${id}["']`, 'i'))
+  return byName ? byName[1] : ''
 }
 
 async function fetchText(url, options, jar) {
@@ -326,36 +356,38 @@ function createPortalLayer(deps = {}) {
     const timeElapsedSec = Math.max(0, Math.floor(Number(signals?.timeElapsedSec) || 0))
     const interactCount = Math.max(0, Math.floor(Number(signals?.interactCount) || 0))
     const body = new URLSearchParams()
-    // Verified against a successful browser login (captured live): the
-    // honeypot and the fp placeholders travel EMPTY, and recaptchaToken does
-    // not travel at all. Replicate that exactly — the servlet grades the
-    // combination, not just the credentials.
+    // Verified against a successful browser login (captured live): parameter
+    // ORDER mirrors the form's serialization — visible fields in DOM order
+    // (username, password, honeypots, captcha), then hidden fp fields, then
+    // the JS-appended telemetry/dtoken/cptoken inputs. The honeypot and the fp
+    // placeholders travel EMPTY, recaptchaToken does not travel at all
+    // (removed by the page's scripts), and the domain proof travels TWICE
+    // (guardlogin.js appends one, guardloginbottom.js appends another).
+    body.set(userField, String(username || attempt.username))
+    body.set(passField, String(password))
     for (const [key, value] of Object.entries(fields.extra)) {
+      if (key === userField || key === passField || key === captchaField) continue
       body.set(key, value ?? '')
     }
+    body.set(captchaField, String(captchaText))
     for (const [key, value] of Object.entries(fields.hidden)) {
       if (key === 'recaptchaToken') continue
       body.set(key, value ?? '')
     }
-    body.set(userField, String(username || attempt.username))
-    body.set(passField, String(password))
-    body.set(captchaField, String(captchaText))
-    if (secure.captchaFieldName && secure.randomDelimiter) {
-      body.set(
-        secure.captchaFieldName,
-        Buffer.from(`${timeElapsedSec}${secure.randomDelimiter}${interactCount}`, 'utf8').toString('base64'),
-      )
+    if (typeof signals?.telemetry === 'string' && signals.telemetry) {
+      body.set('telemetryPayload', signals.telemetry)
     }
-    // The live success carries the domain proof twice (the page appends it on
-    // top of the form's own field). Replicate exactly — servlet parsing takes
-    // the pair as-is.
     if (secure.domainFieldName) {
       const proof = domainProof('sp.srmist.edu.in')
       body.append(secure.domainFieldName, proof)
+      if (secure.captchaFieldName && secure.randomDelimiter) {
+        const trap = Buffer.from(
+          `${timeElapsedSec}${secure.randomDelimiter}${interactCount}`,
+          'utf8',
+        ).toString('base64')
+        body.append(secure.captchaFieldName, trap)
+      }
       body.append(secure.domainFieldName, proof)
-    }
-    if (typeof signals?.telemetry === 'string' && signals.telemetry) {
-      body.set('telemetryPayload', signals.telemetry)
     }
     const jar = attempt.jar
     const { resp, text } = await fetchText(LOGIN_SERVLET, {
@@ -365,12 +397,19 @@ function createPortalLayer(deps = {}) {
         'Content-Type': 'application/x-www-form-urlencoded',
         Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
         'Accept-Language': 'en-IN,en-GB;q=0.9,en-US;q=0.8,en;q=0.7',
-        Referer: LOGIN_PAGE,
-        Origin: 'https://sp.srmist.edu.in',
-        'Upgrade-Insecure-Requests': '1',
         'Cache-Control': 'no-cache',
         Pragma: 'no-cache',
         DNT: '1',
+        Origin: 'https://sp.srmist.edu.in',
+        Referer: LOGIN_PAGE,
+        'Upgrade-Insecure-Requests': '1',
+        'Sec-Fetch-Dest': 'document',
+        'Sec-Fetch-Mode': 'navigate',
+        'Sec-Fetch-Site': 'same-origin',
+        'Sec-Fetch-User': '?1',
+        'sec-ch-ua': '"Chromium";v="154", "Google Chrome";v="154", "Not A(Brand";v="99"',
+        'sec-ch-ua-mobile': '?0',
+        'sec-ch-ua-platform': '"Windows"',
       },
       body: body.toString(),
     }, jar)
@@ -445,7 +484,14 @@ function createPortalLayer(deps = {}) {
         Referer: `${PORTAL_BASE}/students/template/HRDSystem.jsp`,
         Origin: 'https://sp.srmist.edu.in',
       },
-      body: new URLSearchParams({ hdnFormId: String(formId) }).toString(),
+      body: new URLSearchParams({
+        hidchkHostelOpen: '',
+        hdnFormStatus: '0',
+        hdnFormId: String(formId),
+        hdnFormDetails: '1',
+        hdnFilename: '',
+        csrfPreventionSalt: '',
+      }).toString(),
     }, s.jar)
     if (resp.status === 401 || looksLikeLoginPage(text)) {
       sessions.delete(token)
@@ -461,7 +507,53 @@ function createPortalLayer(deps = {}) {
       err.reason = 'portal_upstream_error'
       throw err
     }
-    return { html: text, retrievedAt: new Date().toISOString() }
+
+    // Step 2 — the shell declares its own content loader; follow it so the
+    // client receives the report fragment (tables, rows), not page chrome.
+    const target = funShowTarget(text)
+    if (!target) return { html: text, retrievedAt: new Date().toISOString() }
+    const url = new URL(target.path, HRD_SYSTEM).toString()
+    if (!/^https:\/\/sp\.srmist\.edu\.in\/srmiststudentportal\/students\/report\/[A-Za-z0-9_.-]+\.jsp$/.test(url)) {
+      const err = new Error('Unsupported portal content loader')
+      err.status = 502
+      err.reason = 'invalid_content_loader'
+      throw err
+    }
+    const frag = await fetchText(url, {
+      method: 'POST',
+      headers: {
+        'User-Agent': UA,
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'X-Requested-With': 'XMLHttpRequest',
+        'Accept': 'text/html, */*; q=0.01',
+        'Referer': `${PORTAL_BASE}/students/template/HRDSystem.jsp`,
+        Origin: 'https://sp.srmist.edu.in',
+        'Cache-Control': 'no-cache',
+        Pragma: 'no-cache',
+        DNT: '1',
+      },
+      body: new URLSearchParams({
+        iden: target.iden,
+        filter: '',
+        hdnFormDetails: shellHiddenValue(text, 'hdnFormDetails') || '1',
+        csrfPreventionSalt: shellHiddenValue(text, 'csrfPreventionSalt') || '',
+      }).toString(),
+    }, s.jar)
+    if (frag.resp.status === 401 || looksLikeLoginPage(frag.text)) {
+      sessions.delete(token)
+      dropSessionRow(token)
+      const err = new Error('Portal session expired — reconnect')
+      err.status = 401
+      err.reason = 'portal_session_expired'
+      throw err
+    }
+    if (frag.resp.status >= 400) {
+      const err = new Error(`Portal request failed (HTTP ${frag.resp.status})`)
+      err.status = 502
+      err.reason = 'portal_upstream_error'
+      throw err
+    }
+    return { html: frag.text, retrievedAt: new Date().toISOString() }
   }
 
   async function postInner(token, subjectId) {
@@ -656,4 +748,6 @@ module.exports = {
   captchaImgUrl,
   looksLikeLoginPage,
   looksInvalidCredentials,
+  funShowTarget,
+  shellHiddenValue,
 }
