@@ -1401,10 +1401,11 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
   const normalizedEmail = normalizeLoginEmail(emailInput)
   const [password, setPassword] = useState("")
   const [showPw, setShowPw] = useState(false)
-  const [trusted, setTrusted] = useState(true)
+  const [trusted, setTrusted] = useState(false)
   const [autoRelogin, setAutoRelogin] = useState<boolean>(() => {
-    // Default ON. Read existing opt-in so a returning user sees their choice.
-    try { return isAutoReloginOptedIn() || !localStorage.getItem('academia.credentials.optIn:seen') } catch { return true }
+    // Default OFF: staying signed in and vaulting the password for auto
+    // re-login are explicit opt-ins. A returning user sees their saved choice.
+    try { return isAutoReloginOptedIn() } catch { return false }
   })
   const [loading, setLoading] = useState(false)
   const [authStepIdx, setAuthStepIdx] = useState(0)
@@ -1614,7 +1615,7 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
           stepDuration={0.38}
           className="login-title-big"
         />
-        <div className="login-subtitle">SRM Student Portal</div>
+        <div className="login-subtitle">Unofficial SRM student companion</div>
         <p className="login-tagline">
           Access your academic records, manage courses, and connect with the university ecosystem through a modern, unified platform.
         </p>
@@ -1747,13 +1748,15 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
 }
 
 // ─── Home ──────────────────────────────────────────────────────────────────────
-function SourceStatusNotice({ state, message, hasData, updatedLabel, onRetry, refreshing }: {
+function SourceStatusNotice({ state, message, hasData, updatedLabel, onRetry, refreshing, portalConnected = true, onOpenPortal }: {
   state: SourceSyncState
   message: string
   hasData: boolean
   updatedLabel?: string | null
   onRetry: () => void
   refreshing?: boolean
+  portalConnected?: boolean
+  onOpenPortal?: () => void
 }) {
   if (isSourceFailure(state)) {
     if (hasData) {
@@ -1777,7 +1780,17 @@ function SourceStatusNotice({ state, message, hasData, updatedLabel, onRetry, re
           <button type="button" className="source-retry-btn" onClick={onRetry} disabled={refreshing}>
             {refreshing ? 'Retrying…' : 'Retry sync'}
           </button>
+          {!portalConnected && onOpenPortal && (
+            <button type="button" className="source-retry-btn source-portal-btn" onClick={onOpenPortal}>
+              Connect Student Portal
+            </button>
+          )}
         </div>
+        {!portalConnected && onOpenPortal && (
+          <div className="source-failure-hint">
+            The Student Portal carries the same attendance officially — connecting it syncs attendance and marks here.
+          </div>
+        )}
       </div>
     )
   }
@@ -1795,7 +1808,7 @@ function SourceStatusNotice({ state, message, hasData, updatedLabel, onRetry, re
   return null
 }
 
-function HomeScreen({ student, fallbackName, attendance, timetableCourses, timetableByDay, refreshing, onRefresh, dayOrder, onDayOrderChange, lastUpdated, dataLoading, sourceState = 'idle', sourceMessage = '', onOpenCooking }: {
+function HomeScreen({ student, fallbackName, attendance, timetableCourses, timetableByDay, refreshing, onRefresh, dayOrder, onDayOrderChange, lastUpdated, dataLoading, sourceState = 'idle', sourceMessage = '', portalConnected = true, onOpenPortal, onOpenCooking }: {
   student: StudentInfo
   fallbackName: string
   attendance: AttendanceCourse[]
@@ -1809,6 +1822,8 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
   dataLoading: boolean
   sourceState?: SourceSyncState
   sourceMessage?: string
+  portalConnected?: boolean
+  onOpenPortal?: () => void
   onOpenCooking: () => void
 }) {
   const overall = overallPct(attendance)
@@ -1894,6 +1909,8 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
           updatedLabel={updatedLabel}
           onRetry={onRefresh}
           refreshing={refreshing}
+          portalConnected={portalConnected}
+          onOpenPortal={onOpenPortal}
         />
       )}
 
@@ -2130,6 +2147,8 @@ function AttendanceScreen({
   loading = false,
   refreshing = false,
   onRetry,
+  portalConnected = true,
+  onOpenPortal,
 }: {
   attendance: AttendanceCourse[]
   parserStatus?: 'ok' | 'structure_mismatch'
@@ -2139,6 +2158,8 @@ function AttendanceScreen({
   loading?: boolean
   refreshing?: boolean
   onRetry?: () => void
+  portalConnected?: boolean
+  onOpenPortal?: () => void
 }) {
   const [activeInsight, setActiveInsight] = useState<"planner" | null>(null)
   const plannerCourses = useMemo(
@@ -2188,6 +2209,8 @@ function AttendanceScreen({
           hasData={hasAttendanceData}
           onRetry={onRetry}
           refreshing={refreshing}
+          portalConnected={portalConnected}
+          onOpenPortal={onOpenPortal}
         />
       )}
       {parserStatus === 'structure_mismatch' && hasAttendanceData && (
@@ -2884,6 +2907,9 @@ function ProfileScreen({
   attendanceAlertPermission,
   onEnableAttendanceAlerts,
   onOpenCooking,
+  onOpenPortal,
+  portalConnected,
+  portalSyncedAt,
   showAdminMetrics,
   adminMetrics,
   adminMetricsLoading,
@@ -2901,6 +2927,9 @@ function ProfileScreen({
   attendanceAlertPermission: NotificationPermission | 'unsupported'
   onEnableAttendanceAlerts: () => void
   onOpenCooking: () => void
+  onOpenPortal: () => void
+  portalConnected: boolean
+  portalSyncedAt: string | null
   showAdminMetrics: boolean
   adminMetrics: AdminSelfMetrics | null
   adminMetricsLoading: boolean
@@ -2919,6 +2948,33 @@ function ProfileScreen({
           <div className="profile-name">{toTitle(student.name)}</div>
           <div className="profile-reg">{student.regNo}</div>
         </div>
+      </div>
+
+      <div className="section-header">
+        <span className="section-title">Connected sources</span>
+      </div>
+      <div className="card-group">
+        <div className="card-row">
+          <span className="card-row-key">Academia</span>
+          <span className="card-row-val">connected · timetable &amp; profile</span>
+        </div>
+        <div className="card-row" style={{ alignItems: 'center' }}>
+          <span className="card-row-key">Student Portal</span>
+          {portalConnected ? (
+            <span className="card-row-val">connected{portalSyncedAt ? ` · synced ${portalSyncedAt}` : ''}</span>
+          ) : (
+            <button type="button" className="source-retry-btn" onClick={onOpenPortal}>
+              Connect
+            </button>
+          )}
+        </div>
+        {!portalConnected && (
+          <div className="card-row">
+            <span className="card-row-val" style={{ fontSize: 12 }}>
+              The portal carries official attendance, marks, grades and the academic calendar.
+            </span>
+          </div>
+        )}
       </div>
 
       <div className="section-header">
@@ -5352,6 +5408,8 @@ export default function App() {
             dataLoading={loggedIn && firstLoadPending && attendance.length === 0}
             sourceState={sourceState}
             sourceMessage={sourceMessage}
+            portalConnected={portalSnapshot !== null}
+            onOpenPortal={() => setScreen('portal')}
             onOpenCooking={() => setScreen('cooking')}
           />
         )}
@@ -5365,6 +5423,8 @@ export default function App() {
             loading={loggedIn && firstLoadPending && attendance.length === 0}
             refreshing={refreshing}
             onRetry={handleRefresh}
+            portalConnected={portalSnapshot !== null}
+            onOpenPortal={() => setScreen('portal')}
           />
         )}
         {screen === "schedule" && (
@@ -5407,6 +5467,9 @@ export default function App() {
             attendanceAlertPermission={attendanceAlertPermission}
             onEnableAttendanceAlerts={() => { void requestAttendanceAlertsPermission() }}
             onOpenCooking={() => setScreen('cooking')}
+            onOpenPortal={() => setScreen('portal')}
+            portalConnected={portalSnapshot !== null}
+            portalSyncedAt={portalSnapshot ? portalSnapshot.fetchedAt.slice(0, 16).replace('T', ' ') : null}
             showAdminMetrics={showAdminMetrics}
             adminMetrics={adminMetrics}
             adminMetricsLoading={adminMetricsLoading}
