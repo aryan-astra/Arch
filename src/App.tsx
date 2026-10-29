@@ -1,9 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react"
 import { Home, BarChart2, Clock3, CalendarDays, TrendingUp, User, UtensilsCrossed, Check, Users, BookOpen, Globe } from "lucide-react"
-import { groupClasses } from './lib/api'
+import { groupClasses, fetchTimetableProfilePatch } from './lib/api'
 import { gsap } from 'gsap'
 import { useReducedMotion } from './lib/useReducedMotion'
 import { ModalSheet } from './components/ModalSheet'
+import { marksRoster } from './lib/marksRoster'
 import { CartesianGrid, Area, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import {
   classesSafeToMiss, classesNeededToReach,
@@ -39,7 +40,7 @@ import { LightRays } from "./components/LightRays"
 import BlurText from "./components/BlurText"
 import { AcademiaLogo } from "./components/AcademiaLogo"
 import { LanyardErrorBoundary, StaticCardFallback } from "./components/Lanyard"
-import type { CardData, CardState } from "./components/Lanyard"
+import { DEFAULT_THEME, type CardData, type CardState } from "./components/Lanyard"
 import changelogEntriesData from "./data/changelog.json"
 
 // Heavy Lanyard 3D scene is code-split into the `lanyard-vendor` chunk and only
@@ -1363,6 +1364,12 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
   const [cardState, setCardState] = useState<CardState>("blank")
+  const [verifiedProfile, setVerifiedProfile] = useState<Partial<StudentInfo>>({})
+  const [cardPalette, setCardPalette] = useState('aurora')
+  const cardTheme = useMemo(() => ({ ...DEFAULT_THEME,
+    ...(cardPalette === 'sunset' ? { accent: '#71364c', bg: '#442849', ring: '#674322' }
+      : cardPalette === 'ocean' ? { accent: '#154c72', bg: '#123b52', ring: '#124e42' } : {}),
+  }), [cardPalette])
   const inputRef = useRef<HTMLInputElement>(null)
 
   // User opt-out for the Lanyard scene (low-end devices, debugging, motion
@@ -1386,16 +1393,16 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
         : "Student"
       : "Welcome to Arch"
     return {
-      name: cardState === "blank" ? "" : displayName,
-      regNo: cardState === "blank" ? "" : local.toUpperCase(),
-      program: '',
+      name: verifiedProfile.name || (local ? displayName : ''),
+      regNo: verifiedProfile.regNo || local.toUpperCase(),
+      program: verifiedProfile.program || '',
       department: cardState === "blank" ? "" : "SRMIST",
       year: "",
       section: "",
-      semester: "",
+      semester: verifiedProfile.semester || '',
       email: normalizedEmail,
     }
-  }, [normalizedEmail, cardState])
+  }, [normalizedEmail, cardState, verifiedProfile])
 
   // Prefetch the Lanyard chunk on mount so it is ready before the password step.
   useEffect(() => {
@@ -1440,6 +1447,17 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
       if (controller.signal.aborted) return
       if (result.success) {
         persistSessionSnapshot({ email: loginEmail, trusted, loginAt: Date.now() })
+        let profileTimeout: ReturnType<typeof setTimeout> | undefined
+        try {
+          const profile = await Promise.race([
+            fetchTimetableProfilePatch(),
+            new Promise<Partial<StudentInfo>>(resolve => { profileTimeout = setTimeout(() => resolve({}), 4000) }),
+          ])
+          if (controller.signal.aborted) return
+          setVerifiedProfile(profile)
+        } catch { /* Profile can load on the dashboard when SRM is unavailable. */ }
+        finally { clearTimeout(profileTimeout) }
+        if (controller.signal.aborted) return
         // Persist credentials for silent re-auth on session expiry / Academia
         // forcing the 2-session cap. The user opts in via the checkbox; the
         // password is encrypted at rest with a non-extractable WebCrypto key.
@@ -1459,7 +1477,9 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
           window.matchMedia("(prefers-reduced-motion: reduce)").matches
         setCardState("filling")
         loginHandoffRef.current = setTimeout(() => {
-          onSuccess(loginEmail)
+          if (prefersReduced) { onSuccess(loginEmail); return }
+          setCardState('ready')
+          loginHandoffRef.current = setTimeout(() => onSuccess(loginEmail), 1000)
         }, prefersReduced ? 0 : 1200)
       } else {
         setCardState("error")
@@ -1498,10 +1518,10 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
         aria-hidden={cardState === "blank" && !loading}
       >
         {lanyardDisabled ? (
-          <StaticCardFallback state={cardState} data={cardData} />
+          <StaticCardFallback state={cardState} data={cardData} theme={cardTheme} />
         ) : (
-          <LanyardErrorBoundary fallback={<StaticCardFallback state={cardState} data={cardData} />}>
-            <Suspense fallback={<StaticCardFallback state={cardState} data={cardData} />}>
+          <LanyardErrorBoundary fallback={<StaticCardFallback state={cardState} data={cardData} theme={cardTheme} />}>
+            <Suspense fallback={<StaticCardFallback state={cardState} data={cardData} theme={cardTheme} />}>
               <LazyLanyard
                 position={[0, 0, 20]}
                 gravity={[0, -40, 0]}
@@ -1509,6 +1529,7 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
                 transparent
                 state={cardState}
                 data={cardData}
+                theme={cardTheme}
               />
             </Suspense>
           </LanyardErrorBoundary>
@@ -1557,6 +1578,11 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
         </div>
       </div>
       <div className="login-form-area">
+        <label className="card-palette-control">Card style
+          <select aria-label="Card style" value={cardPalette} onChange={event => setCardPalette(event.target.value)}>
+            <option value="aurora">Aurora</option><option value="ocean">Ocean</option><option value="sunset">Sunset</option>
+          </select>
+        </label>
         {step === "email" ? (
           <form onSubmit={handleEmailNext} style={{ display: "flex", flexDirection: "column" }}>
             <div className="login-step-title">NetID</div>
@@ -1596,6 +1622,7 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
               <button
                 type="button"
                 className="login-change-btn"
+                disabled={loading || cardState === 'filling' || cardState === 'ready'}
                 onClick={() => {
                   setStep("email")
                   setPassword("")
@@ -2368,7 +2395,7 @@ function MarksScreen({ attendance, marks }: { attendance: AttendanceCourse[]; ma
       hasPractical: boolean
     }>()
 
-    for (const course of attendance) {
+    for (const course of marksRoster(attendance, marks)) {
       const codeKey = normalizeCourseCode(course.code)
       const existing = groupedCourses.get(codeKey)
       if (!existing) {
@@ -2409,7 +2436,7 @@ function MarksScreen({ attendance, marks }: { attendance: AttendanceCourse[]; ma
         runningPct,
       }
     })
-  }, [attendance, marksByCode])
+  }, [attendance, marks, marksByCode])
 
   const theoryRows = courseRows.filter((row) => !row.isLab)
   const practicalRows = courseRows.filter((row) => row.isLab)
@@ -3763,6 +3790,10 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
       setCaptchaText(challengeResponse.captchaText ?? '')
     } catch (err) {
       fail(err)
+      // Attempts are single-use upstream. Never retry a consumed challenge.
+      setChallenge(null)
+      setCaptchaText('')
+      setPassword('')
     } finally {
       setBusy(false)
     }
@@ -3789,6 +3820,9 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
       await refreshAll()
     } catch (err) {
       fail(err)
+      setChallenge(null)
+      setCaptchaText('')
+      setPassword('')
     } finally {
       setBusy(false)
     }

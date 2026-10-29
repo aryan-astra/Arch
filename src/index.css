@@ -2815,7 +2815,7 @@ p.login-title-big,
   .login-lanyard-slot,
   .login-lanyard-slot--email {
     top: 28%;
-    bottom: 24%;
+    bottom: 28%;
     left: -8%;
     right: -8%;
     height: auto;
@@ -2833,15 +2833,12 @@ p.login-title-big,
    Duration matches the 3.7 s window between setCardState("ready") and
    onSuccess() being called (5 000 ms total – 1 300 ms fill time). */
 .login-lanyard-slot--ready {
-  animation: lanyard-ready-glow 3.7s cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards;
+  animation: lanyard-ready-glow 1s ease-out forwards;
 }
 
 @keyframes lanyard-ready-glow {
-  0%   { filter: drop-shadow(0 0  10px rgba(255,255,255,0.20)); transform: scale(1.00); }
-  18%  { filter: drop-shadow(0 0  32px rgba(255,255,255,0.45)); transform: scale(1.02); }
-  60%  { filter: drop-shadow(0 0  50px rgba(255,255,255,0.55)); transform: scale(1.04); }
-  84%  { filter: drop-shadow(0 0  80px rgba(255,255,255,0.80)) brightness(1.3); transform: scale(1.07); }
-  100% { filter: drop-shadow(0 0 130px rgba(255,255,255,0.95)) brightness(2.0); transform: scale(1.14); }
+  0%, 100% { filter: drop-shadow(0 0 10px rgba(103,219,198,0.18)); }
+  50% { filter: drop-shadow(0 0 28px rgba(103,219,198,0.48)); }
 }
 
 /* White flash overlay — fades in at the very end of the ready window so the
@@ -6505,4 +6502,8 @@ p.login-title-big,
   }
 
 }
+
+
+.card-palette-control { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; font-size:12px; color:var(--ink-2); }
+.card-palette-control select { font:inherit; font-size:16px; padding:4px 8px; color:var(--ink); background:var(--surface); border:1px solid var(--border); border-radius:8px; }
 

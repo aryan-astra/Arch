@@ -27,11 +27,11 @@ export type CardTheme = {
 }
 
 export const DEFAULT_THEME: CardTheme = {
-  bg: '#080810',
+  bg: '#29264d',
   fg: '#F0F0F5',
-  accent: '#FFFFFF',
+  accent: '#244b73',
   muted: '#52526A',
-  ring: '#1E1E2C',
+  ring: '#12534f',
 }
 
 // Card aspect roughly matches the React Bits card.glb (0.8 x 1.125 collider).
@@ -87,6 +87,12 @@ export function drawCardTexture(
 
   // ── Background ───────────────────────────────────────────────────────────────
   ctx.fillStyle = theme.bg
+  ctx.fillRect(0, 0, CARD_W, CARD_H)
+  const glow = ctx.createLinearGradient(0, 0, CARD_W, CARD_H)
+  glow.addColorStop(0, theme.accent)
+  glow.addColorStop(0.48, theme.bg)
+  glow.addColorStop(1, theme.ring)
+  ctx.fillStyle = glow
   ctx.fillRect(0, 0, CARD_W, CARD_H)
 
   // ── HEADER (0–148) ───────────────────────────────────────────────────────────
@@ -184,16 +190,16 @@ export function drawCardTexture(
   }
 
   // ── NAME (y = 172) ───────────────────────────────────────────────────────────
-  const nameVal = isBlank ? 'Student Name' : (data.name || '—')
+  const nameVal = data.name || (isBlank ? 'Student Name' : '—')
   drawField(ctx, 'Name', nameVal, PAD, 220, 72, nameRev)
 
   // ── PROGRAMME (y = 358) ──────────────────────────────────────────────────────
-  const progVal = isBlank ? 'Your programme' : (data.program || '—')
+  const progVal = data.program || (isBlank ? 'Your programme' : '—')
   drawField(ctx, 'Programme', progVal, PAD, 460, 50, progRev)
 
   // ── REGISTER NO (y = 468) ────────────────────────────────────────────────────
-  const regVal = isBlank ? 'YOUR NETID' : (data.regNo || '—')
-  drawField(ctx, 'NetID', regVal, PAD, 660, 46, regRev, true)
+  const regVal = data.regNo || (isBlank ? 'YOUR NETID' : '—')
+  drawField(ctx, /^RA\d/i.test(regVal) ? 'Registration' : 'NetID', regVal, PAD, 660, 46, regRev, true)
 
   // ── VALID UNTIL | SEMESTER (y = 590) — side by side ─────────────────────────
   const validVal = 'PREVIEW'
