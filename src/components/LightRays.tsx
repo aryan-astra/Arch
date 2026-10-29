@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react"
+import { useReducedMotion } from '../lib/useReducedMotion'
 import { Mesh, Program, Renderer, Triangle } from "ogl"
 import "./LightRays.css"
 
@@ -200,6 +201,7 @@ export function LightRays({
   distortion = 0,
   className = "",
 }: LightRaysProps) {
+  const reducedMotion = useReducedMotion()
   const containerRef = useRef<HTMLDivElement | null>(null)
   const rendererRef = useRef<Renderer | null>(null)
   const uniformsRef = useRef<UniformState | null>(null)
@@ -208,10 +210,13 @@ export function LightRays({
   const smoothMouseRef = useRef({ x: 0.5, y: 0.5 })
 
   useEffect(() => {
-    if (!containerRef.current) return
+    if (!containerRef.current || reducedMotion) return
     if (!("WebGLRenderingContext" in window)) return
 
-    const renderer = new Renderer({ dpr: Math.min(window.devicePixelRatio || 1, 2), alpha: true })
+    let renderer: Renderer
+    try {
+      renderer = new Renderer({ dpr: Math.min(window.devicePixelRatio || 1, 2), alpha: true })
+    } catch { return }
     rendererRef.current = renderer
     const gl = renderer.gl
     gl.canvas.style.width = "100%"
@@ -302,7 +307,7 @@ export function LightRays({
       rendererRef.current = null
       uniformsRef.current = null
     }
-  }, [distortion, fadeDistance, followMouse, lightSpread, mouseInfluence, noiseAmount, pulsating, rayLength, raysColor, raysOrigin, raysSpeed, saturation])
+  }, [reducedMotion, distortion, fadeDistance, followMouse, lightSpread, mouseInfluence, noiseAmount, pulsating, rayLength, raysColor, raysOrigin, raysSpeed, saturation])
 
   return <div ref={containerRef} className={`light-rays-container ${className}`.trim()} />
 }

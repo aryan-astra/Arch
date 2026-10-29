@@ -1,6 +1,5 @@
 // Pure 2D canvas drawing for the Arch ID card textures.
-// Front face: Framer-conf style — dark bg with scattered 'Arch' typographic
-// pattern, dominant name, student label, reg number.
+// Front face: dark student preview with labelled identity fields.
 // Back face: Handwritten note aesthetic — black bg, torn white paper,
 // 'you have never left my mind since the day we met.' text.
 
@@ -47,56 +46,6 @@ function setLetterSpacing(ctx: CanvasRenderingContext2D, value: string): void {
     ;(ctx as unknown as { letterSpacing?: string }).letterSpacing = value
   } catch {
     // Unsupported canvas — kerning fallback is simply skipped.
-  }
-}
-
-// Lightweight QR matrix renderer.
-// We do not need real QR encoding for the v1 ID card — the QR is a placeholder
-// for the future profile-share URL. We draw a deterministic noise pattern
-// seeded by `qrUrl` so each user's card looks unique without bundling a QR lib
-// into the Lanyard chunk. A real QR code will swap in later when the
-// social-share feature lands (we'll lazy-import `qrcode.react` then).
-function drawPlaceholderQr(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  size: number,
-  seed: string,
-  theme: CardTheme,
-) {
-  const cells = 25
-  const cell = size / cells
-  // Simple deterministic PRNG (mulberry32) seeded from string hash.
-  let h = 2166136261 >>> 0
-  for (let i = 0; i < seed.length; i++) {
-    h ^= seed.charCodeAt(i)
-    h = Math.imul(h, 16777619)
-  }
-  const rand = () => {
-    h = (h + 0x6d2b79f5) | 0
-    let t = h
-    t = Math.imul(t ^ (t >>> 15), t | 1)
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
-
-  ctx.fillStyle = theme.bg
-  ctx.fillRect(x, y, size, size)
-  ctx.fillStyle = theme.fg
-  for (let r = 0; r < cells; r++) {
-    for (let c = 0; c < cells; c++) {
-      // Force three position-detection patterns (top-left, top-right, bot-left)
-      // so it reads as a QR shape at a glance.
-      const inFinder =
-        (r < 7 && c < 7) || (r < 7 && c >= cells - 7) || (r >= cells - 7 && c < 7)
-      const isFinderPixel =
-        inFinder &&
-        ((r === 0 || r === 6 || c === 0 || c === 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4)) ||
-          (r === 0 || r === 6 || c === cells - 7 || c === cells - 1 || (r >= 2 && r <= 4 && c >= cells - 5 && c <= cells - 3)) ||
-          (r === cells - 7 || r === cells - 1 || c === 0 || c === 6 || (r >= cells - 5 && r <= cells - 3 && c >= 2 && c <= 4)))
-      const filled = isFinderPixel || (!inFinder && rand() > 0.55)
-      if (filled) ctx.fillRect(x + c * cell, y + r * cell, cell, cell)
-    }
   }
 }
 
@@ -175,7 +124,7 @@ export function drawCardTexture(
   ctx.fillText('SRMIST', CARD_W - PAD, LOGO_Y + 6)
   ctx.fillStyle = 'rgba(255,255,255,0.38)'
   ctx.font = '500 19px ui-mono, "Courier New", monospace'
-  ctx.fillText('STUDENT ID', CARD_W - PAD, LOGO_Y + 38)
+  ctx.fillText('ARCH PREVIEW', CARD_W - PAD, LOGO_Y + 38)
 
   // Divider line
   ctx.strokeStyle = 'rgba(255,255,255,0.10)'
@@ -188,7 +137,7 @@ export function drawCardTexture(
   // ── Field reveal thresholds ──────────────────────────────────────────────────
   // name: 0→0.28, program: 0.28→0.50, regNo: 0.50→0.72, valid+semester: 0.72→1
   // In blank state show ghost placeholders at low opacity so the card layout reads.
-  const ghostRev = isBlank ? 0.6 : 1
+  const ghostRev = 1
   const nameRev  = isBlank ? ghostRev : Math.min(1, reveal / 0.28)
   const progRev  = isBlank ? ghostRev : Math.max(0, Math.min(1, (reveal - 0.28) / 0.22))
   const regRev   = isBlank ? ghostRev : Math.max(0, Math.min(1, (reveal - 0.50) / 0.22))
@@ -223,7 +172,7 @@ export function drawCardTexture(
     // Value — typewriter character reveal (in blank state show full placeholder)
     g.save()
     g.globalAlpha = alpha * (isBlank ? 0.65 : 1)
-    g.fillStyle = isBlank ? theme.fg : theme.fg
+    g.fillStyle = theme.fg
     const family = mono ? 'ui-mono, "Courier New", monospace' : 'ui-sans-serif, system-ui, sans-serif'
     g.font = `700 ${fontSize}px ${family}`
     g.textAlign = 'left'
@@ -236,25 +185,25 @@ export function drawCardTexture(
 
   // ── NAME (y = 172) ───────────────────────────────────────────────────────────
   const nameVal = isBlank ? 'Student Name' : (data.name || '—')
-  drawField(ctx, 'Name', nameVal, PAD, 172, 64, nameRev)
+  drawField(ctx, 'Name', nameVal, PAD, 220, 72, nameRev)
 
   // ── PROGRAMME (y = 358) ──────────────────────────────────────────────────────
-  const progVal = isBlank ? 'B.Tech Programme' : (data.program || '—')
-  drawField(ctx, 'Programme', progVal, PAD, 360, 50, progRev)
+  const progVal = isBlank ? 'Your programme' : (data.program || '—')
+  drawField(ctx, 'Programme', progVal, PAD, 460, 50, progRev)
 
   // ── REGISTER NO (y = 468) ────────────────────────────────────────────────────
-  const regVal = isBlank ? 'RA0000000' : (data.regNo || '—')
-  drawField(ctx, 'Register No', regVal, PAD, 472, 46, regRev, true)
+  const regVal = isBlank ? 'YOUR NETID' : (data.regNo || '—')
+  drawField(ctx, 'NetID', regVal, PAD, 660, 46, regRev, true)
 
   // ── VALID UNTIL | SEMESTER (y = 590) — side by side ─────────────────────────
-  const validVal = isBlank ? 'MAY 2028' : (data.validUntil || 'MAY 2028')
+  const validVal = 'PREVIEW'
   const semVal = isBlank
     ? 'Sem X'
     : data.semester
       ? `Sem ${data.semester}`
       : '—'
-  drawField(ctx, 'Valid Until', validVal, PAD, 590, 38, validRev)
-  drawField(ctx, 'Semester', semVal, CARD_W / 2 + 20, 590, 38, validRev)
+  drawField(ctx, 'Access', validVal, PAD, 880, 38, validRev)
+  drawField(ctx, 'Semester', semVal, CARD_W / 2 + 20, 880, 38, validRev)
 
   // ── Separator line above QR ──────────────────────────────────────────────────
   if (validRev > 0.5) {
@@ -263,28 +212,9 @@ export function drawCardTexture(
     ctx.strokeStyle = theme.fg
     ctx.lineWidth = 1
     ctx.beginPath()
-    ctx.moveTo(PAD, 726)
-    ctx.lineTo(CARD_W - PAD, 726)
+    ctx.moveTo(PAD, 1050)
+    ctx.lineTo(CARD_W - PAD, 1050)
     ctx.stroke()
-    ctx.restore()
-  }
-
-  // ── QR code (bottom-right, y = 740) ─────────────────────────────────────────
-  if (!isBlank && validRev > 0.3) {
-    const QR_SIZE = 220
-    const QR_X = CARD_W - PAD - QR_SIZE
-    const QR_Y = 740
-    ctx.save()
-    ctx.globalAlpha = Math.min(1, (validRev - 0.3) / 0.5)
-    drawPlaceholderQr(ctx, QR_X, QR_Y, QR_SIZE, data.qrUrl || 'arch', theme)
-    ctx.globalAlpha = ctx.globalAlpha * 0.45
-    ctx.fillStyle = theme.fg
-    ctx.font = '500 17px ui-mono, "Courier New", monospace'
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'top'
-    setLetterSpacing(ctx, '0.07em')
-    ctx.fillText('SCAN TO VERIFY', QR_X + QR_SIZE / 2, QR_Y + QR_SIZE + 10)
-    setLetterSpacing(ctx, '0')
     ctx.restore()
   }
 
@@ -294,7 +224,7 @@ export function drawCardTexture(
   ctx.textAlign = 'left'
   ctx.textBaseline = 'bottom'
   setLetterSpacing(ctx, '0.08em')
-  ctx.fillText('ARCH.SRMIST.EDU.IN', PAD, CARD_H - 42)
+  ctx.fillText('UNOFFICIAL CAMPUS COMPANION', PAD, CARD_H - 42)
   setLetterSpacing(ctx, '0')
 
   // Thin top rim
@@ -320,7 +250,7 @@ export function drawCardTexture(
     ctx.font = '700 60px ui-sans-serif, system-ui, sans-serif'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.fillText('INVALID CREDENTIALS', 0, 0)
+    ctx.fillText('SIGN-IN INCOMPLETE', 0, 0)
     ctx.restore()
     ctx.textAlign = 'left'
     ctx.textBaseline = 'top'

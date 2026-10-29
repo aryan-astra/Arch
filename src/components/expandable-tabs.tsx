@@ -1,4 +1,5 @@
 import { AnimatePresence, motion } from "framer-motion"
+import { useReducedMotion } from '../lib/useReducedMotion'
 import type { LucideIcon } from "lucide-react"
 
 export interface NavTabItem {
@@ -27,6 +28,8 @@ interface ExpandableNavProps {
 const transition = { delay: 0.05, type: "spring" as const, bounce: 0, duration: 0.5 }
 
 export function ExpandableNav({ tabs, activeKey, onSelect, trailing, onDockDragOver, onTabDragOver, onDockDrop, dockDropActive = false, dockPlaceholderIndex = null, draggableTabKeys = [], onTabDragStart, onTabDragEnd }: ExpandableNavProps) {
+  const reducedMotion = useReducedMotion()
+  const tabTransition = reducedMotion ? { duration: 0 } : transition
   return (
     <nav className="expandable-nav" role="navigation" aria-label="Main navigation">
       <div
@@ -59,7 +62,7 @@ export function ExpandableNav({ tabs, activeKey, onSelect, trailing, onDockDragO
                   paddingLeft: isSelected ? 16 : 10,
                   paddingRight: isSelected ? (showBadge ? 22 : 16) : (showBadge ? 14 : 10),
                 }}
-                transition={transition}
+                transition={tabTransition}
                 className={`expandable-nav-btn${isSelected ? " active" : ""}${showBadge ? " has-badge" : ""}${isDraggable ? " is-draggable" : ""}`}
                 aria-label={tab.title}
                 aria-current={isSelected ? "page" : undefined}
@@ -77,7 +80,7 @@ export function ExpandableNav({ tabs, activeKey, onSelect, trailing, onDockDragO
                       initial={{ width: 0, opacity: 0 }}
                       animate={{ width: "auto", opacity: 1 }}
                       exit={{ width: 0, opacity: 0 }}
-                      transition={transition}
+                      transition={tabTransition}
                       className="expandable-nav-label"
                     >
                       {tab.title}

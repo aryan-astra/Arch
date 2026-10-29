@@ -6,6 +6,13 @@ const BROWSER_KEY = 'academia.browser-session'
 const TRUSTED_TTL_MS = 180 * 24 * 60 * 60 * 1000
 const BROWSER_TTL_MS = 2 * 24 * 60 * 60 * 1000
 
+export function clearDerivedCaches(): void {
+  const prefixes = ['academia.planner.', 'arch.attendance.snapshot.', 'arch.tabcache.v1.']
+  for (const key of Object.keys(localStorage)) {
+    if (prefixes.some(prefix => key.startsWith(prefix))) localStorage.removeItem(key)
+  }
+}
+
 export interface SessionSnapshot {
   email: string
   trusted: boolean

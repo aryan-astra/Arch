@@ -206,8 +206,8 @@ export function parseAttendancePage(html: string): LiveAttendanceResult {
     const facultyIdx = findHeaderIndex(headerCells, [/faculty/, /staff/, /teacher/]) >= 0 ? findHeaderIndex(headerCells, [/faculty/, /staff/, /teacher/]) : 3
     const slotIdx = findHeaderIndex(headerCells, [/slot/, /period/, /timing/, /hour/]) >= 0 ? findHeaderIndex(headerCells, [/slot/, /period/, /timing/, /hour/]) : 4
     const roomIdx = findHeaderIndex(headerCells, [/room/, /venue/, /classroom/]) >= 0 ? findHeaderIndex(headerCells, [/room/, /venue/, /classroom/]) : 5
-    const conductedIdx = findHeaderIndex(headerCells, [/hours?\s*conducted/, /classes?\s*conducted/, /conducted/]) >= 0 ? findHeaderIndex(headerCells, [/hours?\s*conducted/, /classes?\s*conducted/, /conducted/]) : 6
-    const absentIdx = findHeaderIndex(headerCells, [/hours?\s*absent/, /classes?\s*absent/, /absent/]) >= 0 ? findHeaderIndex(headerCells, [/hours?\s*absent/, /classes?\s*absent/, /absent/]) : 7
+    const conductedIdx = findHeaderIndex(headerCells, [/hours?\s*conducted/, /classes?\s*conducted/, /conducted/])
+    const absentIdx = findHeaderIndex(headerCells, [/hours?\s*absent/, /classes?\s*absent/, /absent/])
     const pctIdx = findHeaderIndex(headerCells, [/attn/, /attendance/, /percent/, /%/]) >= 0 ? findHeaderIndex(headerCells, [/attn/, /attendance/, /percent/, /%/]) : Math.min(8, fallbackLastIdx)
 
     const rowsToParse = rows.slice(1)
@@ -230,8 +230,9 @@ export function parseAttendancePage(html: string): LiveAttendanceResult {
       const room = valueAt(roomIdx)
       const conducted = parseInt(valueAt(conductedIdx), 10) || 0
       const absent = parseInt(valueAt(absentIdx), 10) || 0
-      const pctRaw = valueAt(pctIdx).match(/-?\d+(?:\.\d+)?/)?.[0] ?? '0'
-      const pct = parseFloat(pctRaw) || 0
+      const pctRaw = valueAt(pctIdx).match(/-?\d+(?:\.\d+)?/)?.[0]
+      if (pctRaw === undefined) return
+      const pct = parseFloat(pctRaw)
 
       const slotTokens = extractSlotTokens(slot)
       const inferredPractical = /\bpractical\b/i.test(normalizedCourseType) || slotTokens.some((token) => /^P\d+$/.test(token) || /^L\d+$/.test(token))
@@ -322,6 +323,7 @@ let _sessionToken: string | null = null
 type SessionPersistence = 'session' | 'local'
 
 export function setSessionToken(token: string | null, persistence: SessionPersistence = 'session') {
+  if (token !== _sessionToken) menuCache = null
   _sessionToken = token
   if (token) {
     if (persistence === 'local') {
@@ -481,6 +483,10 @@ export function tryAutoRelogin(): Promise<boolean> {
       const creds = await loadCredentials()
       if (!creds) return false
       const result = await loginUser(creds.email, creds.password, { trusted: true })
+      if (result.success) {
+        const { persistSessionSnapshot } = await import('./storage')
+        persistSessionSnapshot({ email: creds.email, trusted: true, loginAt: Date.now() })
+      }
       return result.success
     } catch {
       return false
@@ -1150,13 +1156,9 @@ async function fetchPlannerPageCached(linkName: string): Promise<string> {
 }
 
 export async function fetchAcademicCalendarEvents(): Promise<AcademicCalendarEvent[]> {
-  // Rollover-aware candidates, newest first. Any subset may 404; merged
-  // successes win and an error surfaces only when everything fails.
-  const candidates = [
-    'Academic_Planner_2026_27_ODD',
-    'Academic_Planner_2025_26_ODD',
-    'Academic_Planner_2025_26_EVEN',
-  ]
+  const candidates = (await fetchSrmMenu()).pages
+    .filter(page => /^Academic_Planner/i.test(page))
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
   const settled = await Promise.allSettled(candidates.map((link) => fetchPlannerPageCached(link)))
 
   const events: AcademicCalendarEvent[] = []
@@ -1182,15 +1184,8 @@ export async function fetchAcademicCalendarEvents(): Promise<AcademicCalendarEve
 // Report JSON. Returns a path under /proxy/* that the avatar component can
 // load directly (with an onError fallback to the initials avatar).
 //
-// Cached per-session in localStorage because the photo URL contains a stable
-// filepath token that does not rotate within a semester.
+// Read the protected photo with the session header and return a short-lived blob URL.
 export async function fetchStudentPhotoUrl(): Promise<string | null> {
-  const cacheKey = 'academia.profilePhotoUrl'
-  try {
-    const cached = window.localStorage.getItem(cacheKey)
-    if (cached) return cached
-  } catch { /* ignore */ }
-
   const token = getSessionToken()
   if (!token) return null
   const resp = await fetch('/proxy/report/Student_Profile_Report?urlParams=%7B%7D', {
@@ -1204,8 +1199,12 @@ export async function fetchStudentPhotoUrl(): Promise<string | null> {
   const m = raw.match(/\/srm_university\/academia-academic-services(\/report\/Student_Profile_Report\/\d+\/Your_Photo\/download-file\?filepath=[^"&\s]+(?:&(?:amp;)?digestValue=[^"&\s]+)?)/)
   if (!m || !m[1]) return null
   const photoPath = '/proxy' + m[1].replace(/&amp;/g, '&')
-  try { window.localStorage.setItem(cacheKey, photoPath) } catch { /* ignore */ }
-  return photoPath
+  const photo = await fetch(photoPath, { headers: { 'X-Session-Token': token } })
+  await throwIfUnauthorized(photo)
+  if (!photo.ok) return null
+  const blob = await photo.blob()
+  if (!blob.type.startsWith('image/')) return null
+  return URL.createObjectURL(blob)
 }
 
 export type { AttendanceCourse, InternalMark, StudentInfo }
@@ -1291,6 +1290,28 @@ export function getFullSchedule(
     result[d] = getTodayClasses(d, courses, timetableByDay).filter(p => p.course !== null)
   }
   return result
+}
+
+/** Merge adjacent periods only; a later class must not span the free time between them. */
+export function groupClasses(raw: ReturnType<typeof getTodayClasses>) {
+  const groups: Array<{
+    period: number; timeSlot: string; slot: string; course: TimetableCourseRef; count: number
+    individualSlots: Array<{ period: number; timeSlot: string }>
+  }> = []
+  for (const entry of raw) {
+    if (!entry.course) continue
+    const previous = groups[groups.length - 1]
+    const lastPeriod = previous?.individualSlots[previous.individualSlots.length - 1]?.period
+    if (previous && lastPeriod === entry.period - 1
+      && previous.course.code === entry.course.code && previous.course.type === entry.course.type) {
+      previous.individualSlots.push({ period: entry.period, timeSlot: entry.timeSlot })
+      previous.count++
+      previous.timeSlot = `${previous.timeSlot.split('–')[0]}–${entry.timeSlot.split('–')[1]}`
+    } else {
+      groups.push({ ...entry, course: entry.course, count: 1, individualSlots: [{ period: entry.period, timeSlot: entry.timeSlot }] })
+    }
+  }
+  return groups
 }
 
 // ── Circulars ──────────────────────────────────────────────────────────────────

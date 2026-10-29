@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react"
+import { useReducedMotion } from '../lib/useReducedMotion'
 import { Mesh, Program, Renderer, Triangle } from "ogl"
 
 type GrainientProps = {
@@ -153,17 +154,19 @@ export default function Grainient({
   color3 = "#07080c",
   className = "",
 }: GrainientProps) {
+  const reducedMotion = useReducedMotion()
   const containerRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
-    if (!containerRef.current) return
+    if (!containerRef.current || reducedMotion) return
 
-    const renderer = new Renderer({
+    let renderer: Renderer
+    try { renderer = new Renderer({
       webgl: 2,
       alpha: true,
       antialias: false,
       dpr: Math.min(window.devicePixelRatio || 1, 2),
-    })
+    }) } catch { return }
 
     const gl = renderer.gl
     const canvas = gl.canvas as HTMLCanvasElement
@@ -233,6 +236,7 @@ export default function Grainient({
     return () => {
       cancelAnimationFrame(raf)
       ro.disconnect()
+      gl.getExtension('WEBGL_lose_context')?.loseContext()
       try {
         container.removeChild(canvas)
       } catch {
@@ -240,6 +244,7 @@ export default function Grainient({
       }
     }
   }, [
+    reducedMotion,
     timeSpeed,
     colorBalance,
     warpStrength,
@@ -264,5 +269,5 @@ export default function Grainient({
     color3,
   ])
 
-  return <div ref={containerRef} className={`relative h-full w-full overflow-hidden ${className}`.trim()} />
+  return <div ref={containerRef} className={className} style={{ width: '100%', height: '100%', overflow: 'hidden', background: `linear-gradient(135deg, ${color1}, ${color2}, ${color3})` }} />
 }

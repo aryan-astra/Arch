@@ -1,5 +1,6 @@
 import { motion, useAnimation, type Variants } from "framer-motion"
 import type { ReactNode } from "react"
+import { useReducedMotion } from '../lib/useReducedMotion'
 
 const EASE = [0.16, 1, 0.3, 1] as const
 
@@ -48,6 +49,7 @@ export function HeroBadge({
   highlighted = false,
 }: HeroBadgeProps) {
   const controls = useAnimation()
+  const reducedMotion = useReducedMotion()
   const badge = (
     <motion.span
       className={cx(
@@ -57,11 +59,11 @@ export function HeroBadge({
         highlighted && "hero-badge--highlighted",
         className,
       )}
-      initial={{ opacity: 0, y: -20 }}
+      initial={reducedMotion ? false : { opacity: 0, y: -20 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.8, ease: EASE }}
+      transition={{ duration: reducedMotion ? 0 : 0.8, ease: EASE }}
       onHoverStart={() => {
-        void controls.start("hover")
+        if (!reducedMotion) void controls.start("hover")
       }}
       onHoverEnd={() => {
         void controls.start("initial")
@@ -90,6 +92,8 @@ export function HeroBadge({
       </a>
     )
   }
+
+  if (!onClick) return <span className="hero-badge-wrap">{badge}</span>
 
   return (
     <button className="hero-badge-wrap hero-badge-btn" type="button" onClick={onClick}>
