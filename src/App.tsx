@@ -5,6 +5,7 @@ import { gsap } from 'gsap'
 import { useReducedMotion } from './lib/useReducedMotion'
 import { ModalSheet } from './components/ModalSheet'
 import { marksRoster } from './lib/marksRoster'
+import { sumDecimals } from './domain/exact'
 import { CartesianGrid, Area, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import {
   classesSafeToMiss, classesNeededToReach,
@@ -1699,6 +1700,9 @@ function SourceStatusNotice({ state, message, hasData, updatedLabel, onRetry, re
   onOpenPortal?: () => void
   onReconnect?: () => void
 }) {
+  if (onOpenPortal) {
+    return <button type="button" className="portal-connect-pill" onClick={onOpenPortal}><span aria-hidden="true">{portalConnected ? '●' : '↗'}</span> {portalConnected ? 'Portal connected' : 'Connect Student Portal'} <span className="portal-pill-note">{portalConnected ? 'View sync' : 'Attendance & marks'}</span></button>
+  }
   if (isSourceFailure(state)) {
     if (hasData) {
       return (
@@ -1727,17 +1731,7 @@ function SourceStatusNotice({ state, message, hasData, updatedLabel, onRetry, re
               {refreshing ? 'Retrying…' : 'Retry sync'}
             </button>
           )}
-          {!portalConnected && onOpenPortal && (
-            <button type="button" className="source-retry-btn source-portal-btn" onClick={onOpenPortal}>
-              Connect Student Portal
-            </button>
-          )}
         </div>
-        {!portalConnected && onOpenPortal && (
-          <div className="source-failure-hint">
-            The Student Portal has the same attendance officially — connect it to sync attendance and marks.
-          </div>
-        )}
       </div>
     )
   }
@@ -2423,8 +2417,8 @@ function MarksScreen({ attendance, marks }: { attendance: AttendanceCourse[]; ma
         }
       })
       const isLab = groupedCourse.hasPractical && !groupedCourse.hasTheory
-      const scoredTotal = tests.reduce((sum, t) => sum + t.scored, 0)
-      const obtainedMax = tests.reduce((sum, t) => sum + t.max, 0)
+      const scoredTotal = sumDecimals(tests.map(test => test.scored))
+      const obtainedMax = sumDecimals(tests.map(test => test.max))
       const runningPct = obtainedMax > 0 ? (scoredTotal / obtainedMax) * 100 : 0
       return {
         codeKey,
@@ -2440,8 +2434,8 @@ function MarksScreen({ attendance, marks }: { attendance: AttendanceCourse[]; ma
 
   const theoryRows = courseRows.filter((row) => !row.isLab)
   const practicalRows = courseRows.filter((row) => row.isLab)
-  const totalScored = marks.reduce((sum, row) => sum + row.scored, 0)
-  const totalPossible = marks.reduce((sum, row) => sum + row.max, 0)
+  const totalScored = sumDecimals(marks.map(row => row.scored))
+  const totalPossible = sumDecimals(marks.map(row => row.max))
 
   const marksByCourseCode: Record<string, { scored: number; max: number }> = {}
   for (const mk of marks) {
@@ -3751,6 +3745,7 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
 }) {
   const [password, setPassword] = useState('')
   const [captchaText, setCaptchaText] = useState('')
+  const [manualCaptcha, setManualCaptcha] = useState(false)
   const [challenge, setChallenge] = useState<PortalCaptcha | null>(null)
   const [connected, setConnected] = useState<boolean>(() => getPortalToken() !== null)
   const [busy, setBusy] = useState(false)
@@ -3760,10 +3755,9 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
   const [telemetryTracker] = useState(() => createTelemetryTracker())
 
   useEffect(() => {
-    if (!challenge) return
     const detach = attachTelemetryListeners(telemetryTracker)
     return detach
-  }, [challenge, telemetryTracker])
+  }, [telemetryTracker])
 
   const fail = useCallback((err: unknown) => {
     const msg = err instanceof Error ? err.message : 'Portal request failed'
@@ -3777,36 +3771,22 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
 
   // SRM issues a CAPTCHA per login, never per report. Arch keeps the resulting
   // portal session, so this is a once-per-session step, not a per-sync step.
-  const handleStart = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!netId) return
-    setBusy(true)
-    setError('')
-    try {
-      const challengeResponse = await startPortalSession(netId)
-      setChallenge(challengeResponse)
-      // Server solved the image at generation time — prefill so login is
-      // username + password; the field stays editable if the OCR read was off.
-      setCaptchaText(challengeResponse.captchaText ?? '')
-    } catch (err) {
-      fail(err)
-      // Attempts are single-use upstream. Never retry a consumed challenge.
-      setChallenge(null)
-      setCaptchaText('')
-      setPassword('')
-    } finally {
-      setBusy(false)
-    }
-  }
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!challenge || !password || !captchaText.trim()) return
+    if (!netId || !password || busy) return
     setBusy(true)
     setError('')
     try {
+      const activeChallenge = challenge ?? await startPortalSession(netId)
+      const answer = (challenge ? captchaText : activeChallenge.captchaText ?? '').trim()
+      if (!answer) {
+        setChallenge(activeChallenge)
+        setManualCaptcha(true)
+        setError('Automatic verification could not read this image. Enter it below or try a fresh image.')
+        return
+      }
       const now = Date.now()
-      await submitPortalSession(challenge.attemptId, netId, password, captchaText.trim(), {
+      await submitPortalSession(activeChallenge.attemptId, netId, password, answer, {
         timeElapsedSec: Math.max(0, Math.floor((now - telemetryTracker.startTime) / 1000)),
         interactCount:
           telemetryTracker.mouseMovements + telemetryTracker.mouseClicks + telemetryTracker.keystrokeCount,
@@ -3817,12 +3797,11 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
       setChallenge(null)
       setCaptchaText('')
       setConnected(true)
-      await refreshAll()
     } catch (err) {
       fail(err)
       setChallenge(null)
       setCaptchaText('')
-      setPassword('')
+      setManualCaptcha(false)
     } finally {
       setBusy(false)
     }
@@ -3893,28 +3872,27 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
     <>
       <DesktopPageHeader title="Student Portal" subtitle={connected ? 'Connected' : 'CAPTCHA sign-in'} />
       {!connected ? (
-        <form className="card-group" onSubmit={(e) => { void handleStart(e) }}>
+        <form className="card-group portal-connect-form" onSubmit={(e) => { void handleSubmit(e) }}>
           <div className="section-header"><span className="section-title">Connect Student Portal</span></div>
           {error && <div className="profile-alert-note">{error}</div>}
           <p className="portal-hint">
             The official source for attendance, marks, grades and the academic calendar. Your NetID is <strong>{netId || '—'}</strong> —
-            sign in once with your password and the CAPTCHA. Your password is never stored.
+            enter your Portal password. Verification runs automatically. Your password is never stored.
           </p>
+          <label className="portal-password-field">Portal password
+            <input type="password" aria-label="Student Portal password" value={password} onChange={event => setPassword(event.target.value)} required autoComplete="current-password" disabled={busy} />
+          </label>
           <div className="btn-row">
             <button type="submit" className="source-retry-btn" disabled={busy || !netId}>
-              {busy ? 'Contacting portal…' : 'Start portal sign-in'}
+              {busy ? 'Connecting securely…' : 'Connect & sync'}
             </button>
           </div>
         </form>
       ) : null}
-      {challenge && (
+      {challenge && manualCaptcha && (
         <form className="card-group" onSubmit={(e) => { void handleSubmit(e) }}>
           <div className="card-row" style={{ justifyContent: 'center' }}>
-            <img src={`data:${challenge.mime};base64,${challenge.captchaPng}`} alt="Portal CAPTCHA — pre-filled automatically; check it against the image" style={{ borderRadius: 8 }} />
-          </div>
-          <div className="card-row">
-            <span className="card-row-key">Password</span>
-            <input className="theme-select" type="password" aria-label="Student Portal password" value={password} onChange={(e) => setPassword(e.target.value)} style={{ flex: 1 }} required autoComplete="current-password" />
+            <img src={`data:${challenge.mime};base64,${challenge.captchaPng}`} alt="Verification image for manual fallback" style={{ borderRadius: 8 }} />
           </div>
           <div className="card-row">
             <span className="card-row-key">CAPTCHA</span>
@@ -3924,6 +3902,7 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
             <button type="submit" className="source-retry-btn" disabled={busy}>
               {busy ? 'Signing in…' : 'Sign in to portal'}
             </button>
+            <button type="button" className="source-retry-btn" disabled={busy} onClick={() => { setChallenge(null); setCaptchaText(''); setManualCaptcha(false); setError(''); }}>Try fresh verification</button>
           </div>
         </form>
       )}
@@ -4317,6 +4296,8 @@ export default function App() {
   const [sourceState, setSourceState] = useState<SourceSyncState>('idle')
   const [sourceMessage, setSourceMessage] = useState('')
   const [portalSnapshot, setPortalSnapshot] = useState<PortalSnapshot | null>(null)
+  const portalSnapshotRef = useRef<PortalSnapshot | null>(null)
+  const [portalDialogOpen, setPortalDialogOpen] = useState(false)
   const [firstLoadPending, setFirstLoadPending] = useState(() => (bootCache?.attendance?.length ?? 0) === 0)
   const [isOffline, setIsOffline] = useState(!navigator.onLine)
   const [needUpdate] = useState(false)
@@ -4515,16 +4496,17 @@ export default function App() {
   // timetable and (as fallback) the calendar. A portal report that fails never
   // erases Academia data, and an Academia 403 never erases portal data.
   const applyPortalSnapshot = useCallback((snapshot: PortalSnapshot) => {
+    portalSnapshotRef.current = snapshot
     setPortalSnapshot(snapshot)
     const portalCourses = portalAttendanceToCourses(snapshot.attendance.data, courseSlotOverridesRef.current)
     if (portalCourses.length > 0) {
-      setAttendance((prev) => (prev.length > 0 ? prev : portalCourses))
+      setAttendance(portalCourses)
       setSourceState('data')
       setSourceMessage('')
     }
     const portalMarks = portalMarksToInternalMarks(snapshot.marks.data ?? [])
     if (portalMarks.length > 0) {
-      setMarks((prev) => (prev.length > 0 ? prev : portalMarks))
+      setMarks(portalMarks)
     }
     const dayOrder = dayOrderForDate(snapshot, todayIsoDate())
     if (dayOrder !== null && dayOrderRef.current !== dayOrder) {
@@ -4534,14 +4516,29 @@ export default function App() {
   }, [setDayOrder])
 
   const clearPortalSnapshot = useCallback(() => {
+    portalSnapshotRef.current = null
     setPortalSnapshot(null)
   }, [])
+
+  useEffect(() => {
+    if (!loggedIn || !loggedEmail || !getPortalToken()) return
+    let cancelled = false
+    fetchPortalSnapshot().then(snapshot => {
+      if (!cancelled) applyPortalSnapshot(snapshot)
+    }).catch(error => {
+      if (!cancelled && String(error).includes('portal_session_expired')) clearPortalSnapshot()
+    })
+    return () => { cancelled = true }
+  }, [loggedIn, loggedEmail, applyPortalSnapshot, clearPortalSnapshot])
 
   // Timetable needs a course list even when attendance is unavailable. Live
   // attendance rows win (they carry the freshest slot/faculty data); otherwise
   // the registered-course list parsed from the SRM timetable page is used.
   const timetableCourses = useMemo<TimetableCourseRef[]>(() => {
-    if (attendance.length > 0) return attendance
+    if (attendance.length > 0) return attendance.map(course => {
+      const known = registeredCourses.find(row => normalizeCourseCode(row.code) === normalizeCourseCode(course.code) && row.type === course.type)
+      return { ...course, faculty: course.faculty || known?.faculty || '', room: course.room || known?.room || '', slot: course.slot || known?.slot || '' }
+    })
     return registeredCourses.map((course) => ({
       code: course.code,
       title: course.title,
@@ -4797,6 +4794,8 @@ export default function App() {
     setLastUpdated(null)
     setLoggedEmail('')
     setPortalIdentity(null)
+    portalSnapshotRef.current = null
+    setPortalDialogOpen(false)
     setPortalSnapshot(null)
     setLoggedIn(false)
     setScreen('home')
@@ -5023,8 +5022,8 @@ export default function App() {
       applyCreditsToAttendance(res.attendance, creditsRef.current),
       courseSlotOverridesRef.current,
     )
-    setAttendance(nextAttendance)
-    setMarks(res.marks)
+    if (portalSnapshotRef.current?.attendance.state !== 'data') setAttendance(nextAttendance)
+    if (portalSnapshotRef.current?.marks.state !== 'data') setMarks(res.marks)
     setStudent(nextStudent)
     refreshSessionSnapshot()
 
@@ -5417,8 +5416,8 @@ export default function App() {
             dataLoading={loggedIn && firstLoadPending && attendance.length === 0}
             sourceState={sourceState}
             sourceMessage={sourceMessage}
-            portalConnected={portalSnapshot !== null}
-            onOpenPortal={() => setScreen('portal')}
+            portalConnected={Boolean(getPortalToken())}
+            onOpenPortal={() => setPortalDialogOpen(true)}
             onReconnect={handleSignInAgain}
           />
         )}
@@ -5432,8 +5431,8 @@ export default function App() {
             loading={loggedIn && firstLoadPending && attendance.length === 0}
             refreshing={refreshing}
             onRetry={handleRefresh}
-            portalConnected={portalSnapshot !== null}
-            onOpenPortal={() => setScreen('portal')}
+            portalConnected={Boolean(getPortalToken())}
+            onOpenPortal={() => setPortalDialogOpen(true)}
             onReconnect={handleSignInAgain}
           />
         )}
@@ -5477,8 +5476,8 @@ export default function App() {
             attendanceAlertPermission={attendanceAlertPermission}
             onEnableAttendanceAlerts={() => { void requestAttendanceAlertsPermission() }}
             onOpenCooking={() => setScreen('cooking')}
-            onOpenPortal={() => setScreen('portal')}
-            portalConnected={portalSnapshot !== null}
+            onOpenPortal={() => setPortalDialogOpen(true)}
+            portalConnected={Boolean(getPortalToken())}
             portalSyncedAt={portalSnapshot ? portalSnapshot.fetchedAt.slice(0, 16).replace('T', ' ') : null}
             showAdminMetrics={showAdminMetrics}
             adminMetrics={adminMetrics}
@@ -5494,6 +5493,14 @@ export default function App() {
           <CookingScreen onBack={() => setScreen('profile')} />
         )}
       </main>
+      {portalDialogOpen && (
+        <ModalSheet label="Connect Student Portal" onClose={() => setPortalDialogOpen(false)}>
+          <div className="sheet-panel portal-connect-dialog">
+            <div className="portal-dialog-heading"><h2>Student Portal</h2><button type="button" aria-label="Close Portal dialog" onClick={() => setPortalDialogOpen(false)}>×</button></div>
+            <PortalScreen onSnapshot={applyPortalSnapshot} snapshot={portalSnapshot} onDisconnected={clearPortalSnapshot} netId={loggedEmail.split('@')[0] ?? ''} />
+          </div>
+        </ModalSheet>
+      )}
 
       {screen !== 'cooking' && (
         <ExpandableNav
