@@ -69,7 +69,7 @@ export default function Lanyard({
       >
         <ambientLight intensity={Math.PI} />
         <Physics gravity={gravity} timeStep={isMobile ? 1 / 30 : 1 / 60}>
-          <Band isMobile={isMobile} cardTexture={cardTexture} />
+          <Band isMobile={isMobile} cardTexture={cardTexture} celebrating={state === 'ready'} />
         </Physics>
         <Environment blur={0.75}>
           <Lightformer
@@ -109,13 +109,17 @@ export default function Lanyard({
 
 
 type BandProps = {
+  celebrating?: boolean
   maxSpeed?: number
   minSpeed?: number
   isMobile?: boolean
   cardTexture?: THREE.Texture | null
 }
 
-function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: BandProps) {
+function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture, celebrating = false }: BandProps) {
+  const visual = useRef<THREE.Group>(null)
+  const spinStarted = useRef(0)
+  useEffect(() => { spinStarted.current = performance.now() }, [celebrating])
   const band = useRef<any>(null)
   const fixed = useRef<RapierRigidBody | null>(null)
   const j1 = useRef<RapierRigidBody | null>(null)
@@ -184,6 +188,10 @@ function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: Ba
   }, [hovered, dragged])
 
   useFrame((state, delta) => {
+    if (visual.current) {
+      const progress = celebrating ? Math.min(1, (performance.now() - spinStarted.current) / 900) : 0
+      visual.current.rotation.y = (1 - Math.pow(1 - progress, 3)) * Math.PI * 2
+    }
     if (dragged && card.current) {
       vec.set(state.pointer.x, state.pointer.y, 0.5).unproject(state.camera)
       dir.copy(vec).sub(state.camera.position).normalize()
@@ -262,6 +270,7 @@ function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: Ba
         >
           <CuboidCollider args={[(bounds.max.x - bounds.min.x) * cardScale / 2, (bounds.max.y - bounds.min.y) * cardScale / 2, 0.02]} />
           <group
+            ref={visual}
             scale={cardScale}
             position={[0, -centerY * cardScale, 0]}
             onPointerOver={() => hover(true)}
@@ -292,6 +301,8 @@ function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: Ba
                 clearcoatRoughness={0.3}
                 roughness={0.55}
                 metalness={0.1}
+                emissive="#67dbc6"
+                emissiveIntensity={celebrating ? 0.22 : 0.025}
                 side={THREE.FrontSide}
               />
             </mesh>
