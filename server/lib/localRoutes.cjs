@@ -127,11 +127,13 @@ function registerLocalRoutes(app, deps) {
     if (!d) return
     const kind = typeof req.query.kind === 'string' ? req.query.kind : null
     const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 20))
+    const visibility = isAdminSessionUser(session.email) ? '1 = 1' : "state != 'removed'"
     const rows = kind
-      ? d.prepare('SELECT * FROM community_submissions WHERE kind = ? ORDER BY created_at DESC LIMIT ?').all(kind, limit)
-      : d.prepare('SELECT * FROM community_submissions ORDER BY created_at DESC LIMIT ?').all(limit)
+      ? d.prepare(`SELECT * FROM community_submissions WHERE ${visibility} AND kind = ? ORDER BY created_at DESC LIMIT ?`).all(kind, limit)
+      : d.prepare(`SELECT * FROM community_submissions WHERE ${visibility} ORDER BY created_at DESC LIMIT ?`).all(limit)
     const out = rows.map((r) => ({
       ...r,
+      account_email: undefined,
       scope: JSON.parse(r.scope || '{}'),
       payload: JSON.parse(r.payload || '{}'),
       correctionsCount: d.prepare('SELECT COUNT(*) AS n FROM community_corrections WHERE submission_id = ?').get(r.id).n,
@@ -147,16 +149,17 @@ function registerLocalRoutes(app, deps) {
     const d = db(req, res)
     if (!d) return
     const row = d.prepare('SELECT * FROM community_submissions WHERE id = ?').get(req.params.id)
-    if (!row) return res.status(404).json({ error: 'Not found', reason: 'not_found' })
+    if (!row || (row.state === 'removed' && !isAdminSessionUser(session.email))) return res.status(404).json({ error: 'Not found', reason: 'not_found' })
     const corrections = d.prepare('SELECT * FROM community_corrections WHERE submission_id = ? ORDER BY created_at').all(req.params.id)
     const votes = d.prepare('SELECT COALESCE(SUM(value), 0) AS s, COUNT(*) AS n FROM submission_votes WHERE submission_id = ?').get(req.params.id)
     res.json({
       ok: true,
       submission: {
         ...row,
+        account_email: undefined,
         scope: JSON.parse(row.scope || '{}'),
         payload: JSON.parse(row.payload || '{}'),
-        corrections: corrections.map((c) => ({ ...c, payload: JSON.parse(c.payload || '{}') })),
+        corrections: corrections.map((c) => ({ ...c, account_email: undefined, payload: JSON.parse(c.payload || '{}') })),
         voteSum: votes.s, voteCount: votes.n,
       },
     })
@@ -264,7 +267,7 @@ function registerLocalRoutes(app, deps) {
     d.prepare(
       'INSERT INTO resources (id, sha256, year, unit, subject, course_code, exam_type, uploader_email, canonical_filename, storage, moderation_state, access_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(
-      id, '', cleanStr(m.year, 16), cleanStr(m.unit, 40), cleanStr(m.subject, 160),
+      id, `pending:${id}`, cleanStr(m.year, 16), cleanStr(m.unit, 40), cleanStr(m.subject, 160),
       cleanStr(m.courseCode, 32) || null, cleanStr(m.examType, 80) || null,
       session.email, cleanStr(m.canonicalFilename, 220) || `${id}.pdf`,
       'pending', 'pending', 0, nowIso(),
@@ -280,6 +283,12 @@ function registerLocalRoutes(app, deps) {
     if (!d) return
     const record = d.prepare('SELECT * FROM resources WHERE id = ?').get(req.params.id)
     if (!record) return res.status(404).json({ error: 'Not found', reason: 'not_found' })
+    if (record.uploader_email !== session.email) {
+      return res.status(403).json({ error: 'Only the uploader can add content', reason: 'not_resource_owner' })
+    }
+    if (record.storage !== 'pending' || record.moderation_state !== 'pending') {
+      return res.status(409).json({ error: 'Uploaded content cannot be replaced', reason: 'content_already_stored' })
+    }
     const bytes = req.body
     if (!Buffer.isBuffer(bytes) || bytes.length < 5) {
       return res.status(400).json({ error: 'Empty body', reason: 'empty_body' })
@@ -318,10 +327,16 @@ function registerLocalRoutes(app, deps) {
     const subject = typeof req.query.subject === 'string' ? req.query.subject : null
     const year = typeof req.query.year === 'string' ? req.query.year : null
     const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 20))
-    let rows
-    if (subject && year) rows = d.prepare('SELECT * FROM resources WHERE subject = ? AND year = ? ORDER BY created_at DESC LIMIT ?').all(subject, year, limit)
-    else if (subject) rows = d.prepare('SELECT * FROM resources WHERE subject = ? ORDER BY created_at DESC LIMIT ?').all(subject, limit)
-    else rows = d.prepare('SELECT * FROM resources ORDER BY created_at DESC LIMIT ?').all(limit)
+    const filters = []
+    const values = []
+    if (!isAdminSessionUser(session.email)) {
+      filters.push("(moderation_state = 'approved' OR (uploader_email = ? AND moderation_state = 'pending'))")
+      values.push(session.email)
+    }
+    if (subject) { filters.push('subject = ?'); values.push(subject) }
+    if (year) { filters.push('year = ?'); values.push(year) }
+    const where = filters.length ? `WHERE ${filters.join(' AND ')}` : ''
+    const rows = d.prepare(`SELECT * FROM resources ${where} ORDER BY created_at DESC LIMIT ?`).all(...values, limit)
     res.json({ ok: true, resources: rows.map((r) => ({ ...r, uploader_email: undefined })) })
   })
 
@@ -331,7 +346,7 @@ function registerLocalRoutes(app, deps) {
     const d = db(req, res)
     if (!d) return
     const record = d.prepare('SELECT * FROM resources WHERE id = ?').get(req.params.id)
-    if (!record) return res.status(404).json({ error: 'Not found', reason: 'not_found' })
+    if (!canReadResource(record, session)) return res.status(404).json({ error: 'Not found', reason: 'not_found' })
     d.prepare('UPDATE resources SET access_count = access_count + 1 WHERE id = ?').run(req.params.id)
     const { uploader_email, ...rest } = record
     void uploader_email
@@ -343,12 +358,14 @@ function registerLocalRoutes(app, deps) {
     if (!session) return
     const d = db(req, res)
     if (!d) return
+    const record = d.prepare('SELECT * FROM resources WHERE id = ?').get(req.params.id)
+    if (!canReadResource(record, session)) return res.status(404).json({ error: 'Not found', reason: 'not_found' })
     const blob = d.prepare('SELECT bytes, size FROM resource_blobs WHERE resource_id = ?').get(req.params.id)
     if (!blob) return res.status(404).json({ error: 'No content stored', reason: 'no_content' })
     d.prepare('UPDATE resources SET access_count = access_count + 1 WHERE id = ?').run(req.params.id)
     res.set('Content-Type', 'application/pdf')
-    res.set('Cache-Control', 'private, max-age=86400, immutable')
-    res.send(blob.bytes)
+    res.set('Cache-Control', 'private, no-store')
+    res.send(Buffer.from(blob.bytes))
   })
 
   app.post('/api/resources/:id/ratings', async (req, res) => {
@@ -360,8 +377,8 @@ function registerLocalRoutes(app, deps) {
     if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
       return res.status(400).json({ error: 'rating must be 1..5', reason: 'invalid_rating' })
     }
-    const record = d.prepare('SELECT id FROM resources WHERE id = ?').get(req.params.id)
-    if (!record) return res.status(404).json({ error: 'Not found', reason: 'not_found' })
+    const record = d.prepare('SELECT * FROM resources WHERE id = ?').get(req.params.id)
+    if (!canReadResource(record, session)) return res.status(404).json({ error: 'Not found', reason: 'not_found' })
     d.prepare(
       'INSERT INTO resource_ratings (resource_id, account_email, rating, report, created_at) VALUES (?, ?, ?, ?, ?) ' +
       'ON CONFLICT (resource_id, account_email) DO UPDATE SET rating = excluded.rating, report = excluded.report',
@@ -432,6 +449,11 @@ function registerLocalRoutes(app, deps) {
 
   function notifEventsSnapshot() {
     return deps.getNotifEvents().slice(-20).reverse()
+  }
+
+  function canReadResource(record, session) {
+    return record && (isAdminSessionUser(session.email) || record.moderation_state === 'approved'
+      || (record.uploader_email === session.email && record.moderation_state === 'pending'))
   }
 }
 
