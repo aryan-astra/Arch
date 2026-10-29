@@ -3,6 +3,12 @@
  * Handles: login, auto-terminate sessions, proxying authenticated requests
  */
 
+try {
+  process.loadEnvFile()
+} catch (err) {
+  if (err.code !== 'ENOENT') throw err
+}
+
 const express = require('express')
 const axios = require('axios')
 const { wrapper } = require('axios-cookiejar-support')
@@ -531,7 +537,7 @@ async function getActiveSession(token) {
     try {
       session = JSON.parse(raw)
     } catch (err) {
-      console.warn('[session-store] Invalid session payload, deleting token:', token)
+      console.warn('[session-store] Invalid session payload, deleting session')
       await redisClient.del(sessionKey(token))
       return null
     }
@@ -849,10 +855,12 @@ async function pushDesignStatusPayload(email) {
 // POST /auth/login — authenticate with Zoho, return sessionToken
 app.post('/auth/login', async (req, res) => {
   lastLoginAttemptAt = new Date().toISOString()
-  const { email, password, trusted = false } = req.body || {}
+  const { email, password } = req.body || {}
+  const trusted = req.body?.trusted === true
   const normalizedEmail = normalizeIdentity(email)
   const ip = clientIp(req)
-  if (!email || !password) {
+  if (typeof email !== 'string' || typeof password !== 'string' || !normalizedEmail || !password
+    || email.length > 254 || password.length > 4096) {
     recordAuthEvent('login_rejected', {
       reason: 'missing_credentials',
       email: normalizedEmail,
@@ -1439,8 +1447,8 @@ app.use('/proxy', async (req, res) => {
       return res.send(hit.body)
     }
   }
-  const target = `${BASE}/srm_university/academia-academic-services${path}`
-  console.log(`[proxy] ${session.email} → ${path}`)
+  const target = `${BASE}/srm_university/academia-academic-services${req.url}`
+  console.log(`[proxy] ${path}`)
 
   try {
     const resp = await axios.get(target, {
@@ -1702,7 +1710,11 @@ async function startServer() {
   })
 }
 
-startServer().catch((err) => {
-  console.error('Server bootstrap failed:', err.message)
-  process.exit(1)
-})
+if (require.main === module) {
+  startServer().catch((err) => {
+    console.error('Server bootstrap failed:', err.message)
+    process.exit(1)
+  })
+}
+
+module.exports = { app }

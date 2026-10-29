@@ -103,7 +103,7 @@ Browser (React + Vite PWA)
 ## Local setup
 
 ### Prerequisites
-- Node.js 20+ recommended
+- Node.js 24+ required (matches CI and the built-in SQLite store)
 - npm 10+ recommended
 
 ### Install
@@ -129,6 +129,7 @@ npm run dev:server
 
 ```bash
 npm run lint
+npm test
 npm run build
 npm run preview
 ```
@@ -138,6 +139,7 @@ npm run preview
 ## Environment variables
 
 Create `.env` for local backend/runtime configuration.
+The Node backend loads it on startup; environment variables already set by the host take precedence.
 
 | Variable | Required | Purpose |
 |---|---|---|
