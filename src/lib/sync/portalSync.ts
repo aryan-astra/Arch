@@ -69,6 +69,7 @@ function empty<T>(retrievedAt: string): PortalReportResult<T> {
 
 function failed<T>(err: unknown): PortalReportResult<T> {
   const message = err instanceof Error ? err.message : String(err ?? 'unknown error')
+  if (message.includes('portal_session_expired')) throw err
   return { state: 'failed', data: null, reason: message, retrievedAt: null }
 }
 
