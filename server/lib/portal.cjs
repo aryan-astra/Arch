@@ -459,8 +459,8 @@ function createPortalLayer(deps = {}) {
 
   async function submit(attemptId, username, password, captchaText, signals) {
     const attempt = attempts.get(attemptId)
-    attempts.delete(attemptId)
-    if (!attempt) {
+    if (!attempt || attempt.createdAt + ATTEMPT_TTL_MS <= Date.now()) {
+      attempts.delete(attemptId)
       const err = new Error('Login attempt expired — restart sign-in')
       err.status = 410
       err.reason = 'attempt_expired'
@@ -476,6 +476,13 @@ function createPortalLayer(deps = {}) {
       err.reason = 'missing_fields'
       throw err
     }
+    if (String(username || '') !== attempt.username) {
+      const err = new Error('Login identity changed — restart sign-in')
+      err.status = 400
+      err.reason = 'identity_mismatch'
+      throw err
+    }
+    attempts.delete(attemptId)
     const html = attempt.loginHtml
     // Dynamic field names — never hardcode portal internals beyond URLs.
     const fields = loginFieldNames(html)
