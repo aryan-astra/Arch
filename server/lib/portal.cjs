@@ -201,6 +201,14 @@ function funShowTarget(html) {
   return { iden: m[1], path: m[2] }
 }
 
+function portalContentUrl(path) {
+  const url = new URL(path, HRD_SYSTEM)
+  if (url.origin !== 'https://sp.srmist.edu.in' || url.search || url.hash) return null
+  const report = /^\/srmiststudentportal\/students\/report\/[A-Za-z0-9_.-]+\.jsp$/.test(url.pathname)
+  const exam = url.pathname === '/srmiststudentportal/students/transaction/StudentExamTimeTable.jsp'
+  return report || exam ? url.toString() : null
+}
+
 // Hidden input values the loader copies into its POST body.
 function shellHiddenValue(html, id) {
   const s = String(html || '')
@@ -656,8 +664,8 @@ function createPortalLayer(deps = {}) {
     // client receives the report fragment (tables, rows), not page chrome.
     const target = funShowTarget(text)
     if (!target) return { html: text, retrievedAt: new Date().toISOString() }
-    const url = new URL(target.path, HRD_SYSTEM).toString()
-    if (!/^https:\/\/sp\.srmist\.edu\.in\/srmiststudentportal\/students\/report\/[A-Za-z0-9_.-]+\.jsp$/.test(url)) {
+    const url = portalContentUrl(target.path)
+    if (!url) {
       const err = new Error('Unsupported portal content loader')
       err.status = 502
       err.reason = 'invalid_content_loader'
@@ -893,6 +901,7 @@ module.exports = {
   looksLikeLoginPage,
   looksInvalidCredentials,
   funShowTarget,
+  portalContentUrl,
   shellHiddenValue,
   mergeCaptchaReads,
   withFreshCaptchaTs,
