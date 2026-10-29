@@ -21,6 +21,7 @@ import * as THREE from 'three'
 import cardGLB from '../../assets/lanyard/card.glb'
 import lanyardTexture from '../../assets/lanyard/lanyard.png'
 import { useCardTexture } from './useCardTexture'
+import { createCardGeometry } from './cardGeometry'
 import type { CardData, CardState, CardTheme } from './cardTextureDrawer'
 import './Lanyard.css'
 
@@ -46,22 +47,18 @@ export default function Lanyard({
   theme,
 }: LanyardProps) {
   const [isMobile, setIsMobile] = useState<boolean>(
-    () => typeof window !== 'undefined' && window.innerWidth < 768,
+    () => typeof window !== 'undefined' && window.innerWidth < 900,
   )
 
   useEffect(() => {
-    const handleResize = () => setIsMobile(window.innerWidth < 768)
+    const handleResize = () => setIsMobile(window.innerWidth < 900)
     window.addEventListener('resize', handleResize)
     return () => window.removeEventListener('resize', handleResize)
   }, [])
 
   const cardTexture = useCardTexture(state, data, theme)
 
-  // Mobile viewports are narrow: the card group below scales down so its
-  // 1.6-world-unit width fits ~90% of the visible width instead of
-  // overflowing (desktop keeps the original cinematic scale).
-  // NOTE: the login slot on mobile is wider than tall, so the portrait card
-  // is height-bound: 1.7 fills ~78% of the visible height without clipping.
+  // The camera adapts to the slot's aspect ratio; keep mesh and physics at one scale.
   return (
     <div className="lanyard-wrapper">
       <Canvas
@@ -131,6 +128,7 @@ function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: Ba
   const rot = useMemo(() => new THREE.Vector3(), [])
   const dir = useMemo(() => new THREE.Vector3(), [])
   const cardTop = useMemo(() => new THREE.Vector3(), [])
+  const cardRotation = useMemo(() => new THREE.Quaternion(), [])
 
   const segmentProps = {
     type: 'dynamic' as const,
@@ -141,6 +139,12 @@ function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: Ba
   }
 
   const { nodes, materials } = useGLTF(cardGLB) as any
+  const cardGeometry = useMemo(() => createCardGeometry(nodes.card.geometry), [nodes.card.geometry])
+  useEffect(() => () => cardGeometry.dispose(), [cardGeometry])
+  const bounds = useMemo(() => new THREE.Box3().setFromBufferAttribute(nodes.card.geometry.attributes.position), [nodes.card.geometry])
+  const cardScale = isMobile ? 3 : 2.5
+  const centerY = (bounds.min.y + bounds.max.y) / 2
+  const attachmentY = ((nodes.clip.geometry.boundingBox?.max.y ?? bounds.max.y) - centerY) * cardScale
   const bandTexture = useTexture(lanyardTexture)
   const [curve] = useState(
     () =>
@@ -167,7 +171,7 @@ function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: Ba
   useRopeJoint(j2 as any, j3 as any, [[0, 0, 0], [0, 0, 0], 1])
   useSphericalJoint(j3 as any, card as any, [
     [0, 0, 0],
-    [0, 1.5, 0],
+    [0, attachmentY, 0],
   ])
 
   useEffect(() => {
@@ -201,16 +205,13 @@ function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: Ba
         )
         current.lerped.lerp(
           current.translation(),
-          delta * (minSpeed + clampedDistance * (maxSpeed - minSpeed)),
+          Math.min(1, delta * (minSpeed + clampedDistance * (maxSpeed - minSpeed))),
         )
       })
-      // Order runs bottom-up: card top edge → j3 → j2 → j1 → fixed anchor.
-      // The rope depth-tests against the card so any swing that carries it
-      // behind the face tucks it out of sight instead of crossing the text.
-      // The mesh group sits at y=-1.2 inside the body with half-height 1.125
-      // scaled, so the edge is at (-1.2 + 1.125*scale), tucked 2% inside.
+      // The rope and joint share the model's clip anchor, including card rotation.
       vec.copy(card.current.translation() as any)
-      vec.add(cardTop.set(0, (-1.2 + 1.125 * (isMobile ? 1.7 : 3.0)) * 0.98, 0))
+      cardRotation.copy(card.current.rotation() as THREE.Quaternion)
+      vec.add(cardTop.set(0, attachmentY, 0).applyQuaternion(cardRotation))
       curve.points[0].copy(vec)
       curve.points[1].copy(j3.current.translation() as any)
       curve.points[2].copy((j2.current as any).lerped)
@@ -242,33 +243,35 @@ function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: Ba
 
   return (
     <>
-      <group position={[0, 4, 0]}>
+      <group position={[0, 4.6, 0]}>
         <RigidBody ref={fixed} {...segmentProps} type="fixed" />
-        <RigidBody position={[0.5, 0, 0]} ref={j1} {...segmentProps}>
+        <RigidBody position={[0, -1, 0]} ref={j1} {...segmentProps}>
           <BallCollider args={[0.1]} />
         </RigidBody>
-        <RigidBody position={[1, 0, 0]} ref={j2} {...segmentProps}>
+        <RigidBody position={[0, -2, 0]} ref={j2} {...segmentProps}>
           <BallCollider args={[0.1]} />
         </RigidBody>
-        <RigidBody position={[1.5, 0, 0]} ref={j3} {...segmentProps}>
+        <RigidBody position={[0, -3, 0]} ref={j3} {...segmentProps}>
           <BallCollider args={[0.1]} />
         </RigidBody>
         <RigidBody
-          position={[2, 0, 0]}
+          position={[0.2, -3 - attachmentY, 0]}
           ref={card}
           {...segmentProps}
           type={dragged ? 'kinematicPosition' : 'dynamic'}
         >
-          <CuboidCollider args={[0.8, 1.125, 0.01]} />
+          <CuboidCollider args={[(bounds.max.x - bounds.min.x) * cardScale / 2, (bounds.max.y - bounds.min.y) * cardScale / 2, 0.02]} />
           <group
-            scale={isMobile ? 1.7 : 3.0}
-            position={[0, -1.2, -0.05]}
+            scale={cardScale}
+            position={[0, -centerY * cardScale, 0]}
             onPointerOver={() => hover(true)}
             onPointerOut={() => hover(false)}
             onPointerUp={(e: ThreeEvent<PointerEvent>) => {
               ;(e.target as Element).releasePointerCapture(e.pointerId)
               drag(false)
             }}
+            onPointerCancel={() => drag(false)}
+            onLostPointerCapture={() => drag(false)}
             onPointerDown={(e: ThreeEvent<PointerEvent>) => {
               ;(e.target as Element).setPointerCapture(e.pointerId)
               if (card.current) {
@@ -281,7 +284,7 @@ function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: Ba
             }}
           >
             {/* Front face */}
-            <mesh geometry={nodes.card.geometry}>
+            <mesh geometry={cardGeometry}>
               <meshPhysicalMaterial
                 map={cardTexture ?? baseMap}
                 map-anisotropy={16}
@@ -293,7 +296,7 @@ function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: Ba
               />
             </mesh>
             {/* Back face — plain dark card */}
-            <mesh geometry={nodes.card.geometry} position={[0, 0, -0.001]}>
+            <mesh geometry={cardGeometry} position={[0, 0, -0.001]}>
               <meshStandardMaterial
                 color="#0a0a12"
                 roughness={0.6}
@@ -301,6 +304,8 @@ function Band({ maxSpeed = 50, minSpeed = 0, isMobile = false, cardTexture }: Ba
                 side={THREE.BackSide}
               />
             </mesh>
+            <mesh geometry={nodes.clip.geometry} material={materials.metal} />
+            <mesh geometry={nodes.clamp.geometry} material={materials.metal} />
           </group>
         </RigidBody>
       </group>

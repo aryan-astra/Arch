@@ -1,4 +1,5 @@
 import { motion, type Transition } from 'motion/react';
+import { useReducedMotion } from '../lib/useReducedMotion';
 import { useEffect, useRef, useState, useMemo } from 'react';
 
 type BlurTextProps = {
@@ -43,6 +44,7 @@ const BlurText: React.FC<BlurTextProps> = ({
   onAnimationComplete,
   stepDuration = 0.35
 }) => {
+  const reducedMotion = useReducedMotion();
   const elements = animateBy === 'words' ? text.split(' ') : text.split('');
   const [inView, setInView] = useState(false);
   const ref = useRef<HTMLParagraphElement>(null);
@@ -102,9 +104,9 @@ const BlurText: React.FC<BlurTextProps> = ({
         return (
           <motion.span
             key={index}
-            initial={fromSnapshot}
-            animate={inView ? animateKeyframes : fromSnapshot}
-            transition={spanTransition}
+            initial={reducedMotion ? false : fromSnapshot}
+            animate={reducedMotion ? toSnapshots[toSnapshots.length - 1] : inView ? animateKeyframes : fromSnapshot}
+            transition={reducedMotion ? { duration: 0 } : spanTransition}
             onAnimationComplete={index === elements.length - 1 ? onAnimationComplete : undefined}
             style={{
               display: 'inline-block',

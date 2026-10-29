@@ -34,4 +34,19 @@ describe('academia attendance parser (sanitized fixture)', () => {
   it('throws a structure-mismatch error on garbage input', () => {
     expect(() => parseAttendancePage('<html><body>nope</body></html>')).toThrow()
   })
+
+  it('does not read percentages as class totals when hour columns are removed', () => {
+    const html = SANITIZED_ATTENDANCE_PAGE
+      .replace('<th>Hours Conducted</th><th>Hours Absent</th>', '')
+      .replace('<td>30</td><td>6</td>', '')
+      .replace('<td>20</td><td>2</td>', '')
+    const result = parseAttendancePage(html)
+    expect(result.attendance).toHaveLength(2)
+    expect(result.attendance[0]).toMatchObject({ percent: 80, conducted: 0, absent: 0 })
+  })
+
+  it('does not invent zero attendance for an unpublished percentage', () => {
+    const html = SANITIZED_ATTENDANCE_PAGE.replace('<td>80.0</td>', '<td>—</td>')
+    expect(parseAttendancePage(html).attendance.map(course => course.code)).toEqual(['TEST102'])
+  })
 })

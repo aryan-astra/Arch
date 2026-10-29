@@ -16,9 +16,7 @@
   outline: none;
 }
 
-/* When reduced motion is requested we still mount the Canvas (so the card is
-   visible) but disable pointer interactions; the physics is frozen by the
-   `gravity` prop fed from useGyroGravity (zero vector) in that mode. */
+/* Login uses the static card for reduced motion; keep standalone uses inert. */
 @media (prefers-reduced-motion: reduce) {
   .lanyard-wrapper {
     pointer-events: none;

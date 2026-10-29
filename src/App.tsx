@@ -1,5 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react"
 import { Home, BarChart2, Clock3, CalendarDays, TrendingUp, User, UtensilsCrossed, Check, Users, BookOpen, Globe } from "lucide-react"
+import { groupClasses } from './lib/api'
+import { gsap } from 'gsap'
+import { useReducedMotion } from './lib/useReducedMotion'
+import { ModalSheet } from './components/ModalSheet'
 import { CartesianGrid, Area, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import {
   classesSafeToMiss, classesNeededToReach,
@@ -274,10 +278,11 @@ function useClock(): number {
 
 function useCountUp(target: number, duration = 900): number {
   const [val, setVal] = useState(0)
+  const reducedMotion = useReducedMotion()
   useEffect(() => {
     let raf = 0
-    if (target === 0) {
-      raf = requestAnimationFrame(() => setVal(0))
+    if (target === 0 || reducedMotion) {
+      raf = requestAnimationFrame(() => setVal(target))
       return () => cancelAnimationFrame(raf)
     }
     let start: number | null = null
@@ -295,7 +300,7 @@ function useCountUp(target: number, duration = 900): number {
     }
     raf = requestAnimationFrame(step)
     return () => cancelAnimationFrame(raf)
-  }, [target, duration])
+  }, [target, duration, reducedMotion])
   return val
 }
 
@@ -309,7 +314,7 @@ function useNowTimestamp(intervalMs = 60_000): number {
 }
 
 function useDayOrder(): [number | null, (d: number | null) => void] {
-  const todayKey = new Date().toISOString().slice(0, 10)
+  const todayKey = todayIsoDate()
   const [dayOrder, setDayOrderState] = useState<number | null>(() => {
     const saved = localStorage.getItem("dayOrder")
     if (!saved) return null
@@ -357,13 +362,6 @@ const SRM_EMAIL_DOMAIN = 'srmist.edu.in'
 const FEEDBACK_EMAIL = 'arch.unbeaten936@passinbox.com'
 const FEEDBACK_MAILTO = `mailto:${FEEDBACK_EMAIL}?subject=Arch%20Feedback`
 const APP_VALID_PATHS = new Set(['/', '/index.html'])
-const AUTH_PROGRESS_STEPS = [
-  'Connecting to SRM gateway',
-  'Verifying NetID',
-  'Checking active sessions',
-  'Creating secure portal session',
-  'Loading your dashboard',
-] as const
 
 type AttendanceSnapshotEntry = {
   courseLabel: string
@@ -670,8 +668,8 @@ function hasStudentPatchData(patch: Partial<StudentInfo>): boolean {
 }
 
 function nextIsoDate(isoDate: string): string {
-  const d = new Date(`${isoDate}T00:00:00`)
-  d.setDate(d.getDate() + 1)
+  const d = new Date(`${isoDate}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + 1)
   return d.toISOString().slice(0, 10)
 }
 
@@ -836,7 +834,7 @@ function classifySourceError(err: unknown): { state: SourceSyncState; message: s
   if (msg.includes("http 403") || msg.includes("denies access") || msg.includes("disabled between semesters")) {
     return {
       state: "upstream_failure",
-      message: "SRM is refusing this page (common between semesters). Your account is fine.",
+      message: "Academia refused this page (HTTP 403). Retry later or connect Student Portal.",
     }
   }
   if (msg.includes("http 5") || msg.includes("server error")) {
@@ -910,50 +908,6 @@ function shortCourseTitle(title: string): string {
   const cleaned = title.replace(/\s+/g, ' ').trim()
   if (cleaned.length <= 34) return cleaned
   return `${cleaned.slice(0, 31).trimEnd()}…`
-}
-
-// Merge consecutive same-course periods
-interface GroupedClass {
-  period: number
-  timeSlot: string    // merged span: first start – last end
-  slot: string
-  course: TimetableCourseRef
-  count: number
-  individualSlots: Array<{ period: number; timeSlot: string }>
-}
-
-function groupClasses(
-  raw: Array<{ period: number; timeSlot: string; slot: string; course: TimetableCourseRef | null }>
-): GroupedClass[] {
-  const filtered = raw.filter(
-    (c): c is typeof c & { course: AttendanceCourse } => c.course !== null
-  )
-
-  // Group ALL occurrences of same course (code + type), preserving first-occurrence order
-  const seen = new Map<string, GroupedClass>()
-  const order: string[] = []
-  for (const entry of filtered) {
-    const key = `${entry.course.code}|${entry.course.type}`
-    if (!seen.has(key)) {
-      order.push(key)
-      seen.set(key, { ...entry, count: 1, individualSlots: [{ period: entry.period, timeSlot: entry.timeSlot }] })
-    } else {
-      const g = seen.get(key)!
-      g.count++
-      g.individualSlots.push({ period: entry.period, timeSlot: entry.timeSlot })
-    }
-  }
-
-  // Update merged timeSlot span for multi-occurrence courses
-  return order.map(key => {
-    const g = seen.get(key)!
-    if (g.count > 1) {
-      const start = (g.individualSlots[0]!.timeSlot.split('\u2013')[0] ?? '').trim()
-      const end = (g.individualSlots[g.count - 1]!.timeSlot.split('\u2013')[1] ?? '').trim()
-      g.timeSlot = `${start}\u2013${end}`
-    }
-    return g
-  })
 }
 
 // ─── Icons ─────────────────────────────────────────────────────────────────────
@@ -1168,7 +1122,7 @@ function CalendarScreen({ events, loading, error, onDayOrderSync }: {
   const [selectedMonth, setSelectedMonth] = useState('')
   const [selectedDate, setSelectedDate] = useState('')
 
-  const currentMonth = new Date().toISOString().slice(0, 7)
+  const currentMonth = todayIsoDate().slice(0, 7)
   const activeMonth = (selectedMonth && monthKeys.includes(selectedMonth))
     ? selectedMonth
     : (monthKeys.includes(currentMonth) ? currentMonth : (monthKeys[0] ?? currentMonth))
@@ -1277,7 +1231,7 @@ function CalendarScreen({ events, loading, error, onDayOrderSync }: {
         </a>
       </div>
       <div style={{ padding: '0 16px 10px', fontSize: 11, color: 'var(--ink-4)' }}>
-        Export full calendar or this month, then import the file into Google Calendar. Tap any date to sync Day Order with timetable.
+        Export the calendar, then import it into Google Calendar. Select a date to see its events.
       </div>
 
       {loading && (
@@ -1331,9 +1285,12 @@ function CalendarScreen({ events, loading, error, onDayOrderSync }: {
                 <button
                   key={dateKey}
                   className={`calendar-day${selected ? ' selected' : ''}${isToday ? ' today' : ''}${hasHoliday ? ' holiday' : ''}`}
+                  aria-label={`${toPrettyDate(dateKey)}${dayOrder ? `, Day ${dayOrder}` : ''}`}
+                  aria-pressed={selected}
+                  aria-current={isToday ? 'date' : undefined}
                   onClick={() => {
                     setSelectedDate(dateKey)
-                    if (dayOrder) onDayOrderSync(dayOrder)
+                    if (dateKey === todayKey && dayOrder) onDayOrderSync(dayOrder)
                   }}
                 >
                   <span className="calendar-day-num">{day}</span>
@@ -1391,6 +1348,7 @@ function LoginSpotlight({ compact = false }: { compact?: boolean }) {
 }
 
 function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
+  const reducedMotion = useReducedMotion()
   const [step, setStep] = useState<LoginStep>("email")
   const [emailInput, setEmailInput] = useState("")
   const normalizedEmail = normalizeLoginEmail(emailInput)
@@ -1403,7 +1361,6 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
     try { return isAutoReloginOptedIn() } catch { return false }
   })
   const [loading, setLoading] = useState(false)
-  const [authStepIdx, setAuthStepIdx] = useState(0)
   const [error, setError] = useState("")
   const [cardState, setCardState] = useState<CardState>("blank")
   const inputRef = useRef<HTMLInputElement>(null)
@@ -1413,8 +1370,8 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
   // render the static card as a visual anchor.
   const lanyardDisabled = useMemo(() => {
     if (typeof window === "undefined") return false
-    return new URLSearchParams(window.location.search).has("nolanyard")
-  }, [])
+    return Boolean(reducedMotion) || new URLSearchParams(window.location.search).has("nolanyard")
+  }, [reducedMotion])
 
   const cardData = useMemo<CardData>(() => {
     const local = emailLocalPart(normalizedEmail) || ""
@@ -1431,14 +1388,12 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
     return {
       name: cardState === "blank" ? "" : displayName,
       regNo: cardState === "blank" ? "" : local.toUpperCase(),
-      program: cardState === "blank" ? "" : "B.Tech",
+      program: '',
       department: cardState === "blank" ? "" : "SRMIST",
       year: "",
       section: "",
       semester: "",
       email: normalizedEmail,
-      qrUrl: normalizedEmail ? `https://arch.app/u/${local}` : "arch",
-      validUntil: "May 2028",
     }
   }, [normalizedEmail, cardState])
 
@@ -1448,16 +1403,9 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
   }, [lanyardDisabled])
 
   useEffect(() => {
-    setTimeout(() => inputRef.current?.focus(), 80)
+    const timer = setTimeout(() => inputRef.current?.focus(), 80)
+    return () => clearTimeout(timer)
   }, [step])
-
-  useEffect(() => {
-    if (!loading) return
-    const id = setInterval(() => {
-      setAuthStepIdx(prev => (prev < AUTH_PROGRESS_STEPS.length - 1 ? prev + 1 : prev))
-    }, 1700)
-    return () => clearInterval(id)
-  }, [loading])
 
   function handleEmailNext(e: React.FormEvent) {
     e.preventDefault()
@@ -1468,18 +1416,19 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
   }
 
   const loginAbortRef = useRef<AbortController | null>(null)
+  const loginHandoffRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => {
     return () => {
       loginAbortRef.current?.abort()
+      if (loginHandoffRef.current !== null) clearTimeout(loginHandoffRef.current)
     }
   }, [])
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault()
-    if (!password) return
+    if (!password || loading || cardState === 'filling' || cardState === 'ready') return
     setError("")
     setCardState("blank")
-    setAuthStepIdx(0)
     setLoading(true)
     // Cancel any in-flight login (e.g., rapid retry) before starting a new one.
     loginAbortRef.current?.abort()
@@ -1488,6 +1437,7 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
     try {
       const loginEmail = normalizeLoginEmail(emailInput)
       const result = await loginUser(loginEmail, password, { trusted, signal: controller.signal })
+      if (controller.signal.aborted) return
       if (result.success) {
         persistSessionSnapshot({ email: loginEmail, trusted, loginAt: Date.now() })
         // Persist credentials for silent re-auth on session expiry / Academia
@@ -1503,25 +1453,14 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
         if (result.sessionTerminated) {
           try { sessionStorage.setItem('arch.loginNotice', 'Signed out other devices to log you in.') } catch { /* ignore */ }
         }
-        // Run the card fill-in animation, then hand off to the home screen.
-        // The user explicitly asked for a ~5s celebration so the Lanyard card
-        // fill animation is fully visible before the dashboard takes over.
-        // Reduced-motion users skip the celebration entirely.
+        // Let the texture finish once, then open the dashboard.
         const prefersReduced =
           typeof window !== "undefined" &&
           window.matchMedia("(prefers-reduced-motion: reduce)").matches
         setCardState("filling")
-        const handoff = prefersReduced ? 0 : 5000
-        // Settle the card into its 'ready' pose roughly when the fill texture
-        // finishes drawing (~1.3s), then leave it on screen for the remainder
-        // of the 5-second window before navigating to home.
-        if (!prefersReduced) {
-          setTimeout(() => setCardState("ready"), 1300)
-        }
-        setTimeout(() => {
-          if (prefersReduced) setCardState("ready")
+        loginHandoffRef.current = setTimeout(() => {
           onSuccess(loginEmail)
-        }, handoff)
+        }, prefersReduced ? 0 : 1200)
       } else {
         setCardState("error")
         setError(result.error || "Login failed. Check credentials.")
@@ -1554,9 +1493,6 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
         />
       </div>
       <LoginSpotlight compact={step === "password"} />
-      {cardState === "ready" && (
-        <div className="login-ready-flash" aria-hidden />
-      )}
       <div
         className={`login-lanyard-slot login-lanyard-slot--${step}${cardState === "ready" ? " login-lanyard-slot--ready" : ""}`}
         aria-hidden={cardState === "blank" && !loading}
@@ -1584,7 +1520,7 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
           <li><Check size={13} strokeWidth={2.5} className="lrp-check" /><span>Made for the SRM community</span></li>
           <li><Check size={13} strokeWidth={2.5} className="lrp-check" /><span>Feedback shapes every update</span></li>
           <li><Check size={13} strokeWidth={2.5} className="lrp-check" /><span>Always free — no paywalls, ever</span></li>
-          <li><Check size={13} strokeWidth={2.5} className="lrp-check" /><span>No ads, no tracking, no nonsense</span></li>
+          <li><Check size={13} strokeWidth={2.5} className="lrp-check" /><span>No ads in your academic dashboard</span></li>
           <li><Check size={13} strokeWidth={2.5} className="lrp-check" /><span>Open &amp; transparent by design</span></li>
           <li><Check size={13} strokeWidth={2.5} className="lrp-check" /><span>Your data stays yours</span></li>
         </ul>
@@ -1624,13 +1560,14 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
         {step === "email" ? (
           <form onSubmit={handleEmailNext} style={{ display: "flex", flexDirection: "column" }}>
             <div className="login-step-title">NetID</div>
-            {error && <div className="error-banner">{error}</div>}
+            {error && <div className="error-banner" role="alert">{error}</div>}
             <div className="field-wrap">
               <div className="field-input-row">
                 <input
                   ref={inputRef}
                   className="field-input"
                   type="text"
+                  aria-label="SRM NetID or email"
                   placeholder="NetID"
                   value={emailInput}
                   onChange={e => setEmailInput(e.target.value)}
@@ -1653,7 +1590,7 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
         ) : (
           <form onSubmit={handleLogin} style={{ display: "flex", flexDirection: "column" }}>
             <div className="login-step-title">Password</div>
-            {error && <div className="error-banner">{error}</div>}
+            {error && <div className="error-banner" role="alert">{error}</div>}
             <div className="login-email-chip">
               <span className="login-email-addr">{normalizedEmail}</span>
               <button
@@ -1675,6 +1612,7 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
                 <input
                   ref={inputRef}
                   id="pw"
+                  aria-label="Academia password"
                   className="field-input"
                   type={showPw ? "text" : "password"}
                   placeholder="Password"
@@ -1703,29 +1641,16 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
                 <div className="field-checkbox-sub">Password is encrypted locally and used only to re-authenticate when SRM’s 2-session cap or token expiry kicks you out.</div>
               </div>
             </label>
-            <button className="btn-primary" type="submit" disabled={loading}>
+            <button className="btn-primary" type="submit" disabled={loading || cardState === 'filling' || cardState === 'ready'}>
               {loading ? (
                 <span style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
                   <span className="spinner" />Signing in…
                 </span>
-              ) : "Sign in"}
+              ) : cardState === 'filling' || cardState === 'ready' ? 'Opening dashboard…' : "Sign in"}
             </button>
             {loading && (
-              <div className="login-status-note">
-                <div className="login-status-head">Authenticating securely…</div>
-                <div className="login-status-current">
-                  Step {authStepIdx + 1} of {AUTH_PROGRESS_STEPS.length}: <strong>{AUTH_PROGRESS_STEPS[authStepIdx]}</strong>
-                </div>
-                <div className="login-auth-steps" role="status" aria-live="polite">
-                  {AUTH_PROGRESS_STEPS.map((label, idx) => (
-                    <span
-                      key={label}
-                      className={`login-auth-step${idx < authStepIdx ? ' done' : ''}${idx === authStepIdx ? ' active' : ''}`}
-                    >
-                      {label}
-                    </span>
-                  ))}
-                </div>
+              <div className="login-status-note" role="status" aria-live="polite">
+                Contacting Academia. This can take a moment while SRM responds.
               </div>
             )}
           </form>
@@ -2037,7 +1962,7 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
       ) : (
         <div className="sched-list">
           {todayClasses.map(cls => {
-            const itemKey = `${cls.course.code}|${cls.course.type}`
+            const itemKey = `${cls.course.code}|${cls.course.type}|${cls.period}`
             const s = parseSlotStart(cls.timeSlot)
             const e = parseSlotEnd(cls.timeSlot)
             const isLive = now >= s && now < e
@@ -2052,6 +1977,7 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
                   {...(cls.count > 1 ? {
                     role: 'button',
                     tabIndex: 0,
+                    'aria-expanded': isExpanded,
                     onKeyDown: (e: ReactKeyboardEvent) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault()
@@ -2098,7 +2024,7 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
       )}
       <div className="page-spacer" />
       {showDayPicker && (
-        <div className="sheet-backdrop" onClick={() => setShowDayPicker(false)}>
+        <ModalSheet label="Today's day order" onClose={() => setShowDayPicker(false)}>
           <div className="sheet-panel" onClick={e => e.stopPropagation()}>
             <div className="sheet-handle" />
             <div className="sheet-title">Today's Day Order</div>
@@ -2124,7 +2050,7 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
               <button className="btn-sheet-cancel" onClick={() => setShowDayPicker(false)}>Cancel</button>
             </div>
           </div>
-        </div>
+        </ModalSheet>
       )}
     </>
   )
@@ -2158,7 +2084,7 @@ function AttendanceScreen({
 }) {
   const [activeInsight, setActiveInsight] = useState<"planner" | null>(null)
   const plannerCourses = useMemo(
-    () => attendance.map(c => ({ key: `${c.code}|${c.type}`, course: c })),
+    () => attendance.filter(c => c.conducted > 0).map(c => ({ key: `${c.code}|${c.type}`, course: c })),
     [attendance]
   )
   const [plannerCourseKey, setPlannerCourseKey] = useState('')
@@ -2197,6 +2123,12 @@ function AttendanceScreen({
   return (
     <>
       <DesktopPageHeader title="Attendance" />
+      <div className="section-header">
+        <span className="section-title">Your courses</span>
+        <button type="button" className="calendar-launch-btn" disabled={plannerCourses.length === 0} onClick={() => setActiveInsight('planner')}>
+          Leave planner
+        </button>
+      </div>
       {!loading && onRetry && (
         <SourceStatusNotice
           state={sourceState}
@@ -2291,7 +2223,7 @@ function AttendanceScreen({
       <div className="page-spacer" />
 
       {activeInsight === "planner" && (
-        <div className="sheet-backdrop insight-sheet-backdrop" onClick={() => setActiveInsight(null)}>
+        <ModalSheet label="Attendance leave planner" className="insight-sheet-backdrop" onClose={() => setActiveInsight(null)}>
           <div className="sheet-panel insight-sheet-panel" onClick={(e) => e.stopPropagation()}>
             <div className="sheet-handle" />
             <div className="sheet-title">Attendance risk prediction + leave planner</div>
@@ -2372,7 +2304,7 @@ function AttendanceScreen({
               <button className="btn-sheet-cancel" onClick={() => setActiveInsight(null)}>Close</button>
             </div>
           </div>
-        </div>
+        </ModalSheet>
       )}
 
     </>
@@ -2738,8 +2670,8 @@ function CourseRow({ course }: { course: AttendanceCourse }) {
         </div>
       ) : null}
       <div className={`attn-guidance-card single ${cls === 'ok' ? 'ok' : 'danger'}`}>
-        <span className="attn-guidance-label">{guidanceLabel}</span>
-        <span className="attn-guidance-value">{guidanceValue}</span>
+        <span className="attn-guidance-label">{course.conducted > 0 ? guidanceLabel : 'Class totals unavailable'}</span>
+        {course.conducted > 0 && <span className="attn-guidance-value">{guidanceValue}</span>}
       </div>
     </div>
   )
@@ -2771,6 +2703,7 @@ function ScheduleScreen({ initialDay, timetableCourses, timetableByDay, academic
           <button
             key={d}
             className={`day-tab${selectedDay === d ? " active" : ""}${initialDay !== null && d === initialDay ? " today" : ""}`}
+            aria-pressed={selectedDay === d}
             onClick={() => { setManualSelectedDay(d); setExpandedKey(null) }}
           >
             Day {d}
@@ -2798,7 +2731,7 @@ function ScheduleScreen({ initialDay, timetableCourses, timetableByDay, academic
                   <span className="tt-week-empty">No classes</span>
                 )}
                 {dayClasses.map(cls => (
-                  <div key={`${cls.course.code}|${cls.course.type}`} className="tt-week-class">
+                  <div key={`${cls.course.code}|${cls.course.type}|${cls.period}`} className="tt-week-class">
                     <span className="tt-week-time">{fmtTimeSlot(cls.timeSlot).start}</span>
                     <span className="tt-week-title">{cls.course.title}</span>
                     <span className="tt-week-slot">{cls.slot}</span>
@@ -2818,7 +2751,7 @@ function ScheduleScreen({ initialDay, timetableCourses, timetableByDay, academic
       ) : (
         <div className="tt-list">
           {classes.map(cls => {
-            const itemKey = `${cls.course.code}|${cls.course.type}`
+            const itemKey = `${cls.course.code}|${cls.course.type}|${cls.period}`
             const s = parseSlotStart(cls.timeSlot)
             const e = parseSlotEnd(cls.timeSlot)
             const isLive = initialDay !== null && selectedDay === initialDay && now >= s && now < e
@@ -2834,6 +2767,15 @@ function ScheduleScreen({ initialDay, timetableCourses, timetableByDay, academic
                 <div
                   className="tt-item"
                   onClick={() => cls.count > 1 && setExpandedKey(isExpanded ? null : itemKey)}
+                  role={cls.count > 1 ? 'button' : undefined}
+                  tabIndex={cls.count > 1 ? 0 : undefined}
+                  aria-expanded={cls.count > 1 ? isExpanded : undefined}
+                  onKeyDown={(event) => {
+                    if (cls.count > 1 && (event.key === 'Enter' || event.key === ' ')) {
+                      event.preventDefault()
+                      setExpandedKey(isExpanded ? null : itemKey)
+                    }
+                  }}
                   style={cls.count > 1 ? { cursor: 'pointer' } : undefined}
                 >
                   <div className="tt-time-col">
@@ -3514,7 +3456,7 @@ function CommunityScreen({ isAdmin }: { isAdmin: boolean }) {
                 )}
                 <span style={{ display: 'flex', gap: 6 }}>
                   <input
-                    className="theme-select" value={correctionText} maxLength={500}
+                    className="theme-select" value={correctionText} maxLength={500} aria-label="Proposed correction"
                     onChange={(e) => setCorrectionText(e.target.value)}
                     placeholder="Propose a correction (creates a new record)" style={{ flex: 1 }}
                   />
@@ -3538,7 +3480,7 @@ function CommunityScreen({ isAdmin }: { isAdmin: boolean }) {
       <form className="card-group" onSubmit={(e) => { void handleSubmit(e) }}>
         <div className="card-row">
           <span className="card-row-key">Kind</span>
-          <select className="theme-select" value={formKind} onChange={(e) => setFormKind(e.target.value)} style={{ maxWidth: 160 }}>
+          <select className="theme-select" value={formKind} aria-label="Kind" onChange={(e) => setFormKind(e.target.value)} style={{ maxWidth: 160 }}>
             {COMMUNITY_KINDS.map((k) => (
               <option key={k} value={k}>{k}</option>
             ))}
@@ -3547,7 +3489,7 @@ function CommunityScreen({ isAdmin }: { isAdmin: boolean }) {
         <div className="card-row">
           <span className="card-row-key">Title</span>
           <input
-            className="theme-select" value={formTitle} maxLength={120}
+            className="theme-select" value={formTitle} maxLength={120} aria-label="Title"
             onChange={(e) => setFormTitle(e.target.value)} placeholder="e.g. TP2 room 304 projector"
             style={{ flex: 1 }} required
           />
@@ -3555,7 +3497,7 @@ function CommunityScreen({ isAdmin }: { isAdmin: boolean }) {
         <div className="card-row">
           <span className="card-row-key">Details</span>
           <input
-            className="theme-select" value={formDetails} maxLength={500}
+            className="theme-select" value={formDetails} maxLength={500} aria-label="Details"
             onChange={(e) => setFormDetails(e.target.value)} placeholder="Optional details"
             style={{ flex: 1 }}
           />
@@ -3574,6 +3516,7 @@ function CommunityScreen({ isAdmin }: { isAdmin: boolean }) {
 
 // Question-paper library: metadata search, SHA-256 dedupe check, upload.
 function ResourcesScreen({ isAdmin }: { isAdmin: boolean }) {
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const [subject, setSubject] = useState('')
   const [items, setItems] = useState<ArchResource[]>([])
   const [loading, setLoading] = useState(false)
@@ -3698,7 +3641,7 @@ function ResourcesScreen({ isAdmin }: { isAdmin: boolean }) {
       <div className="section-header">
         <span className="section-title">Library</span>
         <input
-          className="theme-select" value={subject} maxLength={80}
+          className="theme-select" value={subject} maxLength={80} aria-label="Filter by subject"
           onChange={(e) => setSubject(e.target.value)} placeholder="Filter by subject"
           style={{ maxWidth: 170 }}
         />
@@ -3739,32 +3682,32 @@ function ResourcesScreen({ isAdmin }: { isAdmin: boolean }) {
       <div className="card-group">
         <div className="card-row">
           <span className="card-row-key">Year</span>
-          <input className="theme-select" value={metaYear} maxLength={9} onChange={(e) => setMetaYear(e.target.value)} style={{ maxWidth: 120 }} />
+          <input className="theme-select" value={metaYear} maxLength={9} aria-label="Year" onChange={(e) => setMetaYear(e.target.value)} style={{ maxWidth: 120 }} />
         </div>
         <div className="card-row">
           <span className="card-row-key">Unit</span>
-          <input className="theme-select" value={metaUnit} maxLength={24} onChange={(e) => setMetaUnit(e.target.value)} style={{ maxWidth: 120 }} />
+          <input className="theme-select" value={metaUnit} maxLength={24} aria-label="Unit" onChange={(e) => setMetaUnit(e.target.value)} style={{ maxWidth: 120 }} />
         </div>
         <div className="card-row">
           <span className="card-row-key">Subject</span>
-          <input className="theme-select" value={metaSubject} maxLength={120} onChange={(e) => setMetaSubject(e.target.value)} placeholder="e.g. Operating Systems" style={{ flex: 1 }} />
+          <input className="theme-select" value={metaSubject} maxLength={120} aria-label="Subject" onChange={(e) => setMetaSubject(e.target.value)} placeholder="e.g. Operating Systems" style={{ flex: 1 }} />
         </div>
         <div className="card-row">
           <span className="card-row-key">Exam</span>
-          <input className="theme-select" value={metaExam} maxLength={80} onChange={(e) => setMetaExam(e.target.value)} placeholder="e.g. Cycle Test 2" style={{ flex: 1 }} />
+          <input className="theme-select" value={metaExam} maxLength={80} aria-label="Exam" onChange={(e) => setMetaExam(e.target.value)} placeholder="e.g. Cycle Test 2" style={{ flex: 1 }} />
         </div>
         <div className="btn-row">
-          <label className="btn-list-item secondary" style={{ cursor: 'pointer' }}>
+          <button type="button" className="btn-list-item secondary" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
             {uploading ? 'Uploading…' : 'Choose PDF to upload'}
+          </button>
             <input
-              type="file" accept="application/pdf,.pdf" hidden disabled={uploading}
+              ref={fileInputRef} type="file" aria-label="PDF file" accept="application/pdf,.pdf" hidden disabled={uploading}
               onChange={(e) => {
                 const file = e.target.files?.[0]
                 e.target.value = ''
                 if (file) void handleFile(file)
               }}
             />
-          </label>
         </div>
       </div>
       <div className="profile-alert-note">Exact duplicates are rejected automatically.</div>
@@ -3937,11 +3880,11 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
           </div>
           <div className="card-row">
             <span className="card-row-key">Password</span>
-            <input className="theme-select" type="password" value={password} onChange={(e) => setPassword(e.target.value)} style={{ flex: 1 }} required autoComplete="current-password" />
+            <input className="theme-select" type="password" aria-label="Student Portal password" value={password} onChange={(e) => setPassword(e.target.value)} style={{ flex: 1 }} required autoComplete="current-password" />
           </div>
           <div className="card-row">
             <span className="card-row-key">CAPTCHA</span>
-            <input className="theme-select" value={captchaText} maxLength={12} onChange={(e) => setCaptchaText(e.target.value)} placeholder="Type the characters above" style={{ flex: 1 }} required autoComplete="off" />
+            <input className="theme-select" value={captchaText} maxLength={12} aria-label="Student Portal CAPTCHA" onChange={(e) => setCaptchaText(e.target.value)} placeholder="Type the characters above" style={{ flex: 1 }} required autoComplete="off" />
           </div>
           <div className="btn-row">
             <button type="submit" className="source-retry-btn" disabled={busy}>
@@ -4341,7 +4284,7 @@ export default function App() {
   const [sourceMessage, setSourceMessage] = useState('')
   const [portalSnapshot, setPortalSnapshot] = useState<PortalSnapshot | null>(null)
   const [firstLoadPending, setFirstLoadPending] = useState(() => (bootCache?.attendance?.length ?? 0) === 0)
-  const [isOffline] = useState(!navigator.onLine)
+  const [isOffline, setIsOffline] = useState(!navigator.onLine)
   const [needUpdate] = useState(false)
   const [timetableByDay, setTimetableByDay] = useState<TimetableByDay>(() => {
     return bootCache?.timetableByDay ?? {}
@@ -4355,14 +4298,13 @@ export default function App() {
   const [reputation, setReputation] = useState<{ score: number | null; confidence: number; evidence: number } | null>(null)
   const [pushTestState, setPushTestState] = useState('')
   const [adminOverview, setAdminOverview] = useState<AdminOverview | null>(null)
-  const [profilePhotoUrl, setProfilePhotoUrl] = useState<string | null>(() => {
-    try { return window.localStorage.getItem('academia.profilePhotoUrl') } catch { return null }
-  })
+  const [profilePhotoUrl, setProfilePhotoUrl] = useState<string | null>(null)
   const [attendanceAlertPermission, setAttendanceAlertPermission] = useState<NotificationPermission | 'unsupported'>(() => {
     if (!('Notification' in window)) return 'unsupported'
     return Notification.permission
   })
   const pollRef = useRef<number | null>(null)
+  const mainRef = useRef<HTMLElement>(null)
   const pollInFlightRef = useRef(false)
   const dayOrderRef = useRef<number | null>(dayOrder)
   const dayOrderSyncedAtRef = useRef(0)
@@ -4378,6 +4320,44 @@ export default function App() {
   useEffect(() => { studentRef.current = student }, [student])
   useEffect(() => { creditsRef.current = courseCredits }, [courseCredits])
   useEffect(() => { courseSlotOverridesRef.current = courseSlotOverrides }, [courseSlotOverrides])
+  useEffect(() => { setPortalIdentity(loggedEmail || null) }, [loggedEmail])
+  useEffect(() => () => { if (profilePhotoUrl) URL.revokeObjectURL(profilePhotoUrl) }, [profilePhotoUrl])
+
+  useEffect(() => {
+    if (!loggedIn || !mainRef.current) return
+    const content = mainRef.current
+    content.scrollTo({ top: 0 })
+    const media = gsap.matchMedia()
+    media.add('(prefers-reduced-motion: no-preference)', () => {
+      gsap.fromTo(content, { opacity: 0.8, y: 8 }, {
+        opacity: 1, y: 0, duration: 0.28, ease: 'power2.out', clearProps: 'opacity,transform',
+      })
+    })
+    return () => media.revert()
+  }, [screen, loggedIn])
+
+  useEffect(() => {
+    const online = () => setIsOffline(!navigator.onLine)
+    const installable = (event: Event) => {
+      event.preventDefault()
+      setInstallPrompt(event as BeforeInstallPromptEvent)
+      setShowPwa(true)
+    }
+    const installed = () => { setShowPwa(false); setShowIosPwa(false); setInstallPrompt(null) }
+    const isIos = /iPad|iPhone|iPod/.test(navigator.userAgent)
+      || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+    setShowIosPwa(isIos && !isStandalonePwaDisplayMode() && localStorage.getItem('ios-pwa-ok') !== '1')
+    window.addEventListener('online', online)
+    window.addEventListener('offline', online)
+    window.addEventListener('beforeinstallprompt', installable)
+    window.addEventListener('appinstalled', installed)
+    return () => {
+      window.removeEventListener('online', online)
+      window.removeEventListener('offline', online)
+      window.removeEventListener('beforeinstallprompt', installable)
+      window.removeEventListener('appinstalled', installed)
+    }
+  }, [])
 
   useEffect(() => {
     cleanupStaleLocalEntries(loggedEmail || bootEmail || null)
@@ -4392,59 +4372,10 @@ export default function App() {
     const resetForVersionUpdate = async () => {
       const hadPreviousRuntime = Boolean(previousVersion || previousBuild)
 
-      // Preserve trusted-device auth material across the reset. A version bump
-      // must not silently log users out or destroy the encrypted credential
-      // vault (ciphertext + opt-in flag) that powers silent auto re-login —
-      // otherwise every release breaks the "stay signed in" promise.
-      // Everything else (planner HTML, tab caches, attendance snapshots) is
-      // intentionally purged so stale cross-version payloads cannot linger.
-      const PRESERVED_LOCAL_KEYS = [
-        'theme',
-        'academia.token',
-        'academia.credentials.v1',
-        'academia.credentials.optIn',
-        'academia.credentials.optIn:seen',
-        'academia.trusted-session',
-      ]
-      const PRESERVED_SESSION_KEYS = [
-        'academia.token',
-        'academia.browser-session',
-      ]
-      const preservedLocal = new Map<string, string>()
-      for (const key of PRESERVED_LOCAL_KEYS) {
-        try {
-          const value = localStorage.getItem(key)
-          if (value !== null) preservedLocal.set(key, value)
-        } catch { /* storage unavailable — skip */ }
-      }
-      const preservedSession = new Map<string, string>()
-      for (const key of PRESERVED_SESSION_KEYS) {
-        try {
-          const value = sessionStorage.getItem(key)
-          if (value !== null) preservedSession.set(key, value)
-        } catch { /* storage unavailable — skip */ }
-      }
-
-      localStorage.clear()
-      sessionStorage.clear()
-
-      for (const [key, value] of preservedLocal) {
-        try { localStorage.setItem(key, value) } catch { /* quota — skip */ }
-      }
-      for (const [key, value] of preservedSession) {
-        try { sessionStorage.setItem(key, value) } catch { /* quota — skip */ }
-      }
+      // Invalidate only derived caches; releases must preserve sessions and preferences.
+      sessionStorageLib.clearDerivedCaches()
       localStorage.setItem(APP_RUNTIME_VERSION_KEY, CURRENT_APP_VERSION)
       localStorage.setItem(APP_RUNTIME_BUILD_KEY, CURRENT_RUNTIME_BUILD)
-
-      try {
-        if ('caches' in window) {
-          const keys = await caches.keys()
-          await Promise.all(keys.map((key) => caches.delete(key)))
-        }
-      } catch (err) {
-        console.warn('[version-reset] Failed to clear Cache Storage', err)
-      }
 
       try {
         if ('serviceWorker' in navigator) {
@@ -4472,7 +4403,16 @@ export default function App() {
       }
     }
     document.addEventListener('mousedown', handleOutsideClick)
-    return () => document.removeEventListener('mousedown', handleOutsideClick)
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      setGlobalQuickMenuOpen(false)
+      globalQuickMenuRef.current?.querySelector('button')?.focus()
+    }
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick)
+      document.removeEventListener('keydown', escape)
+    }
   }, [globalQuickMenuOpen])
 
   useEffect(() => {
@@ -4766,14 +4706,13 @@ export default function App() {
     hydrateProfile().catch(() => {})
   }, [loggedIn, hydrateProfile])
 
-  // Phase 9E: lazy-fetch the profile photo URL once per login. Cached in
-  // localStorage so subsequent loads do not re-hit Student_Profile_Report.
+  // Fetch a protected photo for this session; release its blob URL on reset.
   useEffect(() => {
     if (!loggedIn) return
     if (profilePhotoUrl) return
     let disposed = false
     fetchStudentPhotoUrl().then((url) => {
-      if (disposed) return
+      if (disposed) { if (url) URL.revokeObjectURL(url); return }
       if (url) setProfilePhotoUrl(url)
     }).catch(() => {
       // Some students have no photo on file (HAR confirmed 404 on
@@ -4816,6 +4755,7 @@ export default function App() {
     setSourceMessage('')
     setFirstLoadPending(false)
     setTimetableByDay({})
+    setRegisteredCourses([])
     setNotificationCount(0)
     setAdminMetrics(null)
     setAdminMetricsLoading(false)
@@ -5138,13 +5078,15 @@ export default function App() {
   // Academic planner calendar — fetch on demand when screen opens
   useEffect(() => {
     if (screen !== 'calendar' || !loggedIn) return
-    setCalendarLoading(calendarEvents.length === 0)
+    let disposed = false
+    setCalendarLoading(true)
     setCalendarError('')
     fetchAcademicCalendarEvents()
-      .then(setCalendarEvents)
-      .catch(err => setCalendarError(err.message || 'Failed to load academic calendar'))
-      .finally(() => setCalendarLoading(false))
-  }, [screen, loggedIn, calendarEvents.length])
+      .then(events => { if (!disposed) setCalendarEvents(events) })
+      .catch(err => { if (!disposed) setCalendarError(err.message || 'Failed to load academic calendar') })
+      .finally(() => { if (!disposed) setCalendarLoading(false) })
+    return () => { disposed = true }
+  }, [screen, loggedIn])
 
   const handleSignInAgain = useCallback(() => {
     // Explicit user action from a failure card: try a silent recovery first
@@ -5184,6 +5126,7 @@ export default function App() {
     // of auto re-login so the next visit starts at the email step.
     clearCredentials()
     setAutoReloginOptIn(false)
+    clearPortalToken(loggedEmailRef.current)
     logoutUser().catch(() => {})
     resetUserSessionState()
   }, [resetUserSessionState]) // all deps are stable setters or refs
@@ -5366,7 +5309,7 @@ export default function App() {
   return (
     <div className={screen === 'cooking' ? 'app cooking-mode' : 'app'}>
       {/* Content */}
-      <main className={screen === 'cooking' ? 'page-content cooking-page-content' : 'page-content'}>
+      <main ref={mainRef} className={screen === 'cooking' ? 'page-content cooking-page-content' : 'page-content'}>
         {loginNotice && (
           <div role="status" className="arch-login-notice">
             <span>{loginNotice}</span>
@@ -5604,11 +5547,16 @@ export default function App() {
                 className="global-smooth-trigger"
                 onClick={() => setGlobalQuickMenuOpen((prev) => !prev)}
                 aria-label="Open quick tabs menu"
+                aria-expanded={globalQuickMenuOpen}
+                aria-controls="quick-tabs-panel"
               >
                 <span className="global-smooth-trigger-dots">•••</span>
               </button>
               <div
                 ref={globalQuickMenuPanelRef}
+                id="quick-tabs-panel"
+                inert={!globalQuickMenuOpen}
+                aria-hidden={!globalQuickMenuOpen}
                 className={`global-smooth-panel${menuDropActive ? ' menu-drop-active' : ''}${menuHasScroll ? ' menu-has-scroll' : ''}${menuLiquidActive ? ' menu-liquid-active' : ''}`}
                 onWheel={() => {
                   triggerMenuLiquidEffect()
