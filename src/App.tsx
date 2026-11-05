@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react"
 import { Home, BarChart2, Clock3, CalendarDays, TrendingUp, User, UtensilsCrossed, Check, Users, BookOpen, Globe } from "lucide-react"
 import { groupClasses, fetchTimetableProfilePatch } from './lib/api'
 import { gsap } from 'gsap'
@@ -40,19 +40,9 @@ import Grainient from "./components/Grainient"
 import { LightRays } from "./components/LightRays"
 import BlurText from "./components/BlurText"
 import { AcademiaLogo } from "./components/AcademiaLogo"
-import { LanyardErrorBoundary, StaticCardFallback } from "./components/Lanyard"
-import { DEFAULT_THEME, type CardData, type CardState } from "./components/Lanyard"
+import StudentPass from "./components/StudentPass"
+import type { CardData, CardState } from "./components/Lanyard/cardTextureDrawer"
 import changelogEntriesData from "./data/changelog.json"
-
-// Heavy Lanyard 3D scene is code-split into the `lanyard-vendor` chunk and only
-// fetched on the login screen. Imports are eager-prefetched as soon as the
-// login screen mounts so the chunk is ready by the time the user reaches the
-// password step.
-const LazyLanyard = lazy(() => import("./components/Lanyard/Lanyard"))
-function prefetchLanyardChunk() {
-  // Side-effect import; ignore the returned promise.
-  void import("./components/Lanyard/Lanyard")
-}
 
 const loadSessionSnapshot = sessionStorageLib.loadSessionSnapshot
 const persistSessionSnapshot = sessionStorageLib.persistSessionSnapshot
@@ -1350,7 +1340,6 @@ function LoginSpotlight({ compact = false }: { compact?: boolean }) {
 }
 
 function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
-  const reducedMotion = useReducedMotion()
   const [step, setStep] = useState<LoginStep>("email")
   const [emailInput, setEmailInput] = useState("")
   const normalizedEmail = normalizeLoginEmail(emailInput)
@@ -1366,20 +1355,8 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
   const [error, setError] = useState("")
   const [cardState, setCardState] = useState<CardState>("blank")
   const [verifiedProfile, setVerifiedProfile] = useState<Partial<StudentInfo>>({})
-  const [cardPalette, setCardPalette] = useState('aurora')
-  const cardTheme = useMemo(() => ({ ...DEFAULT_THEME,
-    ...(cardPalette === 'sunset' ? { accent: '#71364c', bg: '#442849', ring: '#674322' }
-      : cardPalette === 'ocean' ? { accent: '#154c72', bg: '#123b52', ring: '#124e42' } : {}),
-  }), [cardPalette])
+  const [cardPalette, setCardPalette] = useState('campus')
   const inputRef = useRef<HTMLInputElement>(null)
-
-  // User opt-out for the Lanyard scene (low-end devices, debugging, motion
-  // sensitivity). `?nolanyard=1` query param hides the WebGL canvas; we still
-  // render the static card as a visual anchor.
-  const lanyardDisabled = useMemo(() => {
-    if (typeof window === "undefined") return false
-    return Boolean(reducedMotion) || new URLSearchParams(window.location.search).has("nolanyard")
-  }, [reducedMotion])
 
   const cardData = useMemo<CardData>(() => {
     const local = emailLocalPart(normalizedEmail) || ""
@@ -1404,11 +1381,6 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
       email: normalizedEmail,
     }
   }, [normalizedEmail, cardState, verifiedProfile])
-
-  // Prefetch the Lanyard chunk on mount so it is ready before the password step.
-  useEffect(() => {
-    if (!lanyardDisabled) prefetchLanyardChunk()
-  }, [lanyardDisabled])
 
   useEffect(() => {
     const timer = setTimeout(() => inputRef.current?.focus(), 80)
@@ -1518,23 +1490,7 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
         className={`login-lanyard-slot login-lanyard-slot--${step}${cardState === "ready" ? " login-lanyard-slot--ready" : ""}`}
         aria-hidden={cardState === "blank" && !loading}
       >
-        {lanyardDisabled ? (
-          <StaticCardFallback state={cardState} data={cardData} theme={cardTheme} />
-        ) : (
-          <LanyardErrorBoundary fallback={<StaticCardFallback state={cardState} data={cardData} theme={cardTheme} />}>
-            <Suspense fallback={<StaticCardFallback state={cardState} data={cardData} theme={cardTheme} />}>
-              <LazyLanyard
-                position={[0, 0, 20]}
-                gravity={[0, -40, 0]}
-                fov={14}
-                transparent
-                state={cardState}
-                data={cardData}
-                theme={cardTheme}
-              />
-            </Suspense>
-          </LanyardErrorBoundary>
-        )}
+        <StudentPass state={cardState} data={cardData} palette={cardPalette} />
       </div>
       <div className="login-right-panel" aria-hidden>
         <div className="lrp-header">Why Arch?</div>
@@ -1581,7 +1537,7 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
       <div className="login-form-area">
         <label className="card-palette-control">Card style
           <select aria-label="Card style" value={cardPalette} onChange={event => setCardPalette(event.target.value)}>
-            <option value="aurora">Aurora</option><option value="ocean">Ocean</option><option value="sunset">Sunset</option>
+            <option value="campus">Campus blue</option><option value="ocean">Ocean</option><option value="sunset">Sunset</option>
           </select>
         </label>
         {step === "email" ? (
