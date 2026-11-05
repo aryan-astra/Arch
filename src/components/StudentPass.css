@@ -1,0 +1,101 @@
+.student-pass {
+  --pass-ink: #102f5b;
+  --pass-tint: #e8f1ff;
+  width: min(248px, 70vw, 35dvh);
+  align-self: center;
+  container-type: inline-size;
+  perspective: 900px;
+}
+
+.student-pass[data-palette="ocean"] { --pass-ink: #07535b; --pass-tint: #dff6f2; }
+.student-pass[data-palette="sunset"] { --pass-ink: #71364c; --pass-tint: #fceaf0; }
+
+.student-pass-strap {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: 26%;
+  height: 24px;
+  margin: 0 auto;
+  padding-inline: 3px;
+  border-inline: 2px solid #ebc064;
+  border-radius: 3px 3px 0 0;
+  background: repeating-linear-gradient(135deg, #173e78 0 2px, #1b4787 2px 4px);
+  color: #fff;
+  font-size: clamp(6px, 4cqi, 10px);
+  font-weight: 800;
+}
+
+.student-pass-strap::after {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  bottom: -8px;
+  width: 48%;
+  height: 11px;
+  border: 2px solid #aebacf;
+  border-radius: 4px;
+  background: linear-gradient(#fff, #9eabc0);
+}
+
+.student-pass-face {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: 114cqi;
+  overflow: hidden;
+  border: 1px solid #bfcee3;
+  border-radius: 15px;
+  background: radial-gradient(ellipse at 50% 45%, var(--pass-tint), #fff 72%);
+  color: var(--pass-ink);
+  text-align: center;
+  box-shadow: 0 14px 34px #091e3c50, inset 0 0 0 3px #fff;
+}
+
+.student-pass-header, .student-pass-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6cqi 7cqi;
+}
+
+.student-pass-header { font-size: 9cqi; }
+.student-pass-header span, .student-pass-footer { font-size: max(9px, 4.7cqi); letter-spacing: .08em; }
+.student-pass-portrait {
+  display: grid;
+  place-items: center;
+  width: 32cqi;
+  aspect-ratio: 1;
+  margin: 1cqi 0 5cqi;
+  border: 1px solid #a4b7d2;
+  border-radius: 28%;
+  background: var(--pass-tint);
+  font-size: 12cqi;
+  font-weight: 750;
+}
+
+.student-pass-name, .student-pass-detail { max-width: 88%; overflow-wrap: anywhere; }
+.student-pass-name { font-size: max(13px, 8cqi); line-height: 1.15; }
+.student-pass-detail { font-size: max(10px, 5.5cqi); line-height: 1.25; margin: 2cqi 0 3cqi; }
+.student-pass-footer {
+  margin-top: auto;
+  border-top: 2px solid #ebc064;
+  background: var(--pass-ink);
+  color: #fff;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .student-pass[data-state="ready"] .student-pass-face { animation: student-pass-reveal 850ms ease-out; }
+}
+
+@keyframes student-pass-reveal {
+  from { transform: rotateY(-360deg); }
+  65% { box-shadow: 0 0 32px #ebc064b0; }
+  to { transform: rotateY(0); }
+}
+
+@media (max-width: 899px) {
+  .student-pass { width: clamp(152px, 24dvh, 192px); }
+  .password-step .student-pass { width: min(155px, 52vw); }
+}
