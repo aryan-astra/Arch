@@ -1488,7 +1488,6 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
       <LoginSpotlight compact={step === "password"} />
       <div
         className={`login-lanyard-slot login-lanyard-slot--${step}${cardState === "ready" ? " login-lanyard-slot--ready" : ""}`}
-        aria-hidden={cardState === "blank" && !loading}
       >
         <StudentPass state={cardState} data={cardData} palette={cardPalette} />
       </div>
