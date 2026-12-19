@@ -11,8 +11,6 @@ export default defineConfig(({ mode }) => {
   const devProxyCookies = isDev ? (env.ARCH_DEV_API_COOKIES?.trim() ?? '') : ''
 
   return {
-  // Allow GLB models (Lanyard 3D card) to be imported as URLs by Vite.
-  assetsInclude: ['**/*.glb'],
   optimizeDeps: {
     // Some environments export NODE_ENV=production globally; force dev React runtime during Vite dev.
     esbuildOptions: {
@@ -65,37 +63,11 @@ export default defineConfig(({ mode }) => {
     target: 'es2020',
     cssCodeSplit: true,
     chunkSizeWarningLimit: 650,
-    rollupOptions: {
-      output: {
-        manualChunks: (id) => {
-          if (!id.includes('node_modules')) return undefined
-          if (id.includes('framer-motion')) return 'motion-vendor'
-          if (id.includes('recharts') || id.includes('\\d3-') || id.includes('/d3-')) return 'charts-vendor'
-          // Heavy Lanyard / 3D stack — only used on the login screen. Keep it
-          // off the main chunk so the post-login app stays slim.
-          if (
-            id.includes('three') ||
-            id.includes('@react-three') ||
-            id.includes('meshline') ||
-            id.includes('@dimforge')
-          ) {
-            return 'lanyard-vendor'
-          }
-          return undefined
-        },
-      },
-    },
   },
   plugins: [
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: [
-        'apple-touch-icon.png',
-        'pwa-192.png',
-        'pwa-512.png',
-        'pwa-maskable-512.png',
-      ],
       manifest: {
         id: '/',
         name: 'Arch',
@@ -134,18 +106,11 @@ export default defineConfig(({ mode }) => {
       },
       workbox: {
         cleanupOutdatedCaches: true,
-        globPatterns: ['**/*.{js,css,html,png,svg,ico,webmanifest}'],
-        // The Lanyard 3D bundle (~3.5MB minified) and its GLB asset are only
-        // used on the login screen. We intentionally keep them OUT of the
-        // service worker precache so the install payload stays small; runtime
-        // caching below picks them up after first use.
-        globIgnores: [
-          '**/lanyard-vendor-*.js',
-          '**/card-*.glb',
-        ],
+        // Only install the app shell, compiled assets and favicon. Manifest icons are added automatically.
+        globPatterns: ['index.html', '*.js', 'assets/**/*', 'favicon.svg'],
         runtimeCaching: [
           {
-            urlPattern: ({ request }) => request.destination === 'document',
+            urlPattern: ({ request, url, sameOrigin }) => sameOrigin && request.destination === 'document' && url.pathname === '/',
             handler: 'NetworkFirst',
             options: {
               cacheName: 'documents',
@@ -163,27 +128,14 @@ export default defineConfig(({ mode }) => {
             },
           },
           {
-            urlPattern: ({ request }) =>
-              request.destination === 'image' ||
-              request.destination === 'font',
+            urlPattern: ({ request, url, sameOrigin }) => sameOrigin
+              && url.pathname.startsWith('/assets/') && ['image', 'font'].includes(request.destination),
             handler: 'CacheFirst',
             options: {
               cacheName: 'media',
               expiration: {
                 maxEntries: 32,
                 maxAgeSeconds: 60 * 60 * 24 * 30,
-              },
-            },
-          },
-          // Cache the GLB model after first use so subsequent visits are fast.
-          {
-            urlPattern: ({ url }) => /\/card-[^/]+\.glb$/.test(url.pathname),
-            handler: 'CacheFirst',
-            options: {
-              cacheName: 'lanyard-glb',
-              expiration: {
-                maxEntries: 2,
-                maxAgeSeconds: 60 * 60 * 24 * 90,
               },
             },
           },

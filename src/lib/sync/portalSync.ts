@@ -22,8 +22,7 @@ import {
   parsePortalCalendar,
   parsePortalCourseStatus,
   parsePortalExamTimeTable,
-  parsePortalGradeScale,
-  parsePortalGrades,
+  parsePortalGradesWithScale,
   parsePortalMarkDetails,
   parsePortalMarks,
   portalReportIsEmpty,
@@ -69,175 +68,155 @@ function empty<T>(retrievedAt: string): PortalReportResult<T> {
 
 function failed<T>(err: unknown): PortalReportResult<T> {
   const message = err instanceof Error ? err.message : String(err ?? 'unknown error')
-  if (message.includes('portal_session_expired')) throw err
+  if (message.includes('portal_session_expired') || message.includes('portal_session_changed')) throw err
   return { state: 'failed', data: null, reason: message, retrievedAt: null }
 }
 
-/** Marks drill-down: iden=1&hdnSubjectId=<n>&status=2, one request per course. */
-export async function fetchPortalMarkDrilldown(subjectId: string): Promise<PortalMarkComponent[]> {
-  const res = await fetchPortalInner(subjectId)
-  return parsePortalMarkDetails(res.html)
+function assertCurrentSession(token: string | null) {
+  if (token !== getPortalToken()) throw new Error('Portal session changed [portal_session_changed]')
 }
 
-/**
- * Reads every report concurrently and isolates failures. `only` limits the read
- * to the reports a screen needs (startup stays cheap).
- */
-export async function fetchPortalSnapshot(only?: PortalReportKey[]): Promise<PortalSnapshot> {
-  const wanted = (key: PortalReportKey) => (only ? only.includes(key) : true)
-  const calendarKey = wanted('calendar')
-
-  // Raw HTML is kept for the two reports whose rows zip with extra data:
-  // marks rows ↔ drill-down subject ids, grades ↔ grading bands.
-  let marksHtml = ''
-  let gradesHtml = ''
-
-  const [attendance, marks, grades, courseStatus, calendar, examSlots] = await Promise.all([
-    wanted('attendance')
-      ? fetchPortalReport(PORTAL_FORM.ATTENDANCE)
-        .then((res) => (portalReportIsEmpty(res.html) ? empty<PortalAttendance>(res.retrievedAt) : ok(parsePortalAttendance(res.html), res.retrievedAt)))
-        .catch(failed<PortalAttendance>)
-      : Promise.resolve(null),
-    wanted('marks')
-      ? fetchPortalReport(PORTAL_FORM.MARKS)
-        .then((res) => {
-          if (portalReportIsEmpty(res.html)) return empty<PortalMark[]>(res.retrievedAt)
-          marksHtml = res.html
-          return ok(parsePortalMarks(res.html), res.retrievedAt)
-        })
-        .catch(failed<PortalMark[]>)
-      : Promise.resolve(null),
-    wanted('grades')
-      ? fetchPortalReport(PORTAL_FORM.GRADES)
-        .then((res) => {
-          if (portalReportIsEmpty(res.html)) return empty<PortalGradeSummary>(res.retrievedAt)
-          gradesHtml = res.html
-          return ok(parsePortalGrades(res.html), res.retrievedAt)
-        })
-        .catch(failed<PortalGradeSummary>)
-      : Promise.resolve(null),
-    wanted('courseStatus')
-      ? fetchPortalReport(PORTAL_FORM.COURSE_STATUS)
-        .then((res) => (portalReportIsEmpty(res.html) ? empty<PortalCourseStatus>(res.retrievedAt) : ok(parsePortalCourseStatus(res.html), res.retrievedAt)))
-        .catch(failed<PortalCourseStatus>)
-      : Promise.resolve(null),
-    calendarKey
-      ? fetchPortalReportSequence(PORTAL_FORM.ACADEMIC_CALENDAR, ({ hidden, templates, target }) => {
-        // The calendar report is two-step: the form page carries the academic
-        // year id and a template <select> (each option carries its own date
-        // range); the rows come from the inner JSP the page itself points at.
-        const template = templates[0]
-        if (!target || !template) return null
-        return {
-          path: target,
-          params: {
-            ...hidden,
-            selTemplate: template.id,
-            hdnDayOrderTemplateId: template.id,
-            hdnFromDate: template.fromDate,
-            hdnToDate: template.toDate,
-            ids: '1',
-            filter: '',
-          },
-        }
-      })
-        .then((res) => (portalReportIsEmpty(res.html) ? empty<{ days: PortalCalendarDay[]; retrievedAt: string | null }>(res.retrievedAt) : ok({ days: parsePortalCalendar(res.html).days, retrievedAt: res.retrievedAt }, res.retrievedAt)))
-        .catch(failed<{ days: PortalCalendarDay[]; retrievedAt: string | null }>)
-      : Promise.resolve(null),
-    wanted('examSlots')
-      ? fetchPortalReport(PORTAL_FORM.EXAM_TIME_TABLE)
-        .then((res) => (portalReportIsEmpty(res.html) ? empty<PortalExamSlot[]>(res.retrievedAt) : ok(parsePortalExamTimeTable(res.html), res.retrievedAt)))
-        .catch(failed<PortalExamSlot[]>)
-      : Promise.resolve(null),
-  ])
-
-  // Subject drill-down ids ride along with the marks HTML; the grading bands
-  // ride along with the grades HTML. Both are zipped by row order by the UI.
-  const snapshot: PortalSnapshot = {
-    attendance: attendance ?? { state: 'empty', data: null, reason: 'not_requested', retrievedAt: null },
-    marks: marks ?? { state: 'empty', data: null, reason: 'not_requested', retrievedAt: null },
-    grades: grades ?? { state: 'empty', data: null, reason: 'not_requested', retrievedAt: null },
-    courseStatus: courseStatus ?? { state: 'empty', data: null, reason: 'not_requested', retrievedAt: null },
-    calendar: calendar ?? { state: 'empty', data: null, reason: 'not_requested', retrievedAt: null },
-    examSlots: examSlots ?? { state: 'empty', data: null, reason: 'not_requested', retrievedAt: null },
-    subjectIds: marksHtml ? extractPortalSubjectIds(marksHtml) : [],
-    gradeScale: gradesHtml ? parsePortalGradeScale(gradesHtml) : [],
-    fetchedAt: new Date().toISOString(),
+// Each report has its own set of pending reads. A second caller can join the
+// same work, but a refresh after settlement always reaches the portal again.
+function sharePending<T>(load: (token: string, id: string) => Promise<T>) {
+  const pending = new Map<string, { token: string; request: Promise<T> }>()
+  return (token: string | null, id = '') => {
+    if (!token) return Promise.reject(new Error('Portal not connected [portal_session_expired]'))
+    const current = pending.get(id)
+    if (current?.token === token) return current.request
+    const request = load(token, id).finally(() => {
+      // The previous account can finish after a new request for this id started.
+      if (pending.get(id)?.request === request) pending.delete(id)
+    })
+    pending.set(id, { token, request })
+    return request
   }
-  return snapshot
 }
+
+const readDetails = sharePending(async (token, subjectId) => {
+  const res = await fetchPortalInner(subjectId)
+  assertCurrentSession(token)
+  return parsePortalMarkDetails(res.html)
+})
+
+export async function fetchPortalMarkDrilldown(subjectId: string): Promise<PortalMarkComponent[]> {
+  return readDetails(getPortalToken(), subjectId)
+}
+
+function reportReader<T>(
+  fetchReport: (token: string) => Promise<{ html: string; retrievedAt: string }>,
+  parse: (html: string, retrievedAt: string) => T,
+) {
+  const read = sharePending(async (token): Promise<PortalReportResult<T>> => {
+    try {
+      const { html, retrievedAt } = await fetchReport(token)
+      if (portalReportIsEmpty(html)) return empty(retrievedAt)
+      return ok(parse(html, retrievedAt), retrievedAt)
+    } catch (error) {
+      return failed(error)
+    }
+  })
+  return (token: string | null, requested: boolean): Promise<PortalReportResult<T>> | PortalReportResult<T> =>
+    requested ? read(token) : { state: 'empty', data: null, reason: 'not_requested', retrievedAt: null }
+}
+
+const readAttendance = reportReader(() => fetchPortalReport(PORTAL_FORM.ATTENDANCE), parsePortalAttendance)
+const readMarks = reportReader(() => fetchPortalReport(PORTAL_FORM.MARKS), (html) => {
+  const marks = parsePortalMarks(html)
+  const ids = extractPortalSubjectIds(html)
+  // A missing link must never shift a later course's details onto an earlier row.
+  return { marks, subjectIds: ids.length === marks.length ? ids : [] }
+})
+const readGrades = reportReader(() => fetchPortalReport(PORTAL_FORM.GRADES), parsePortalGradesWithScale)
+const readCourseStatus = reportReader(() => fetchPortalReport(PORTAL_FORM.COURSE_STATUS), parsePortalCourseStatus)
+const readExamSlots = reportReader(() => fetchPortalReport(PORTAL_FORM.EXAM_TIME_TABLE), parsePortalExamTimeTable)
+const readCalendar = reportReader(
+  (token) => fetchPortalReportSequence(PORTAL_FORM.ACADEMIC_CALENDAR, ({ hidden, templates, target }) => {
+    // The second POST depends on this session's form, including its date range.
+    assertCurrentSession(token)
+    const template = templates[0]
+    if (!target || !template) return null
+    return {
+      path: target,
+      params: {
+        ...hidden,
+        selTemplate: template.id,
+        hdnDayOrderTemplateId: template.id,
+        hdnFromDate: template.fromDate,
+        hdnToDate: template.toDate,
+        ids: '1',
+        filter: '',
+      },
+    }
+  }),
+  (html, retrievedAt) => ({ days: parsePortalCalendar(html).days, retrievedAt }),
+)
 
 export type PortalReportKey = 'attendance' | 'marks' | 'grades' | 'courseStatus' | 'calendar' | 'examSlots'
 
-/** Marks + subject ids in one pass (subject ids come from the same HTML). */
-export async function fetchPortalMarksWithIds(): Promise<{
-  state: PortalReportState
-  marks: PortalMark[]
-  subjectIds: string[]
-  reason: string
-  retrievedAt: string | null
-}> {
-  try {
-    const res = await fetchPortalReport(PORTAL_FORM.MARKS)
-    if (portalReportIsEmpty(res.html)) {
-      return { state: 'empty', marks: [], subjectIds: [], reason: 'empty_source', retrievedAt: res.retrievedAt }
-    }
-    return {
-      state: 'data',
-      marks: parsePortalMarks(res.html),
-      subjectIds: extractPortalSubjectIds(res.html),
-      reason: '',
-      retrievedAt: res.retrievedAt,
-    }
-  } catch (err) {
-    return {
-      state: 'failed',
-      marks: [],
-      subjectIds: [],
-      reason: err instanceof Error ? err.message : String(err),
-      retrievedAt: null,
-    }
+// Keep the owner outside the snapshot so tokens never enter report data.
+const snapshotOwners = new WeakMap<PortalSnapshot, string>()
+
+/** Reads only the requested reports concurrently, isolating non-session failures. */
+export async function fetchPortalSnapshot(only?: PortalReportKey[]): Promise<PortalSnapshot> {
+  const token = getPortalToken()
+  const wanted = (key: PortalReportKey) => !only || only.includes(key)
+  const [attendance, marks, grades, courseStatus, calendar, examSlots] = await Promise.all([
+    readAttendance(token, wanted('attendance')),
+    readMarks(token, wanted('marks')),
+    readGrades(token, wanted('grades')),
+    readCourseStatus(token, wanted('courseStatus')),
+    readCalendar(token, wanted('calendar')),
+    readExamSlots(token, wanted('examSlots')),
+  ])
+  assertCurrentSession(token)
+  const snapshot = {
+    attendance,
+    marks: { ...marks, data: marks.data?.marks ?? null },
+    grades: { ...grades, data: grades.data?.grades ?? null },
+    courseStatus,
+    calendar,
+    examSlots,
+    subjectIds: marks.data?.subjectIds ?? [],
+    gradeScale: grades.data?.scale ?? [],
+    fetchedAt: new Date().toISOString(),
+  }
+  if (token) snapshotOwners.set(snapshot, token)
+  return snapshot
+}
+
+// Opening Portal just after startup needs only the deferred reports. Always
+// refresh on an explicit sync, an older snapshot, a failure or an account change.
+export async function openPortalReports(startup: PortalSnapshot | null) {
+  const token = getPortalToken()
+  if (!startup || !token || snapshotOwners.get(startup) !== token ||
+      Date.now() - Date.parse(startup.fetchedAt) > 20_000 ||
+      [startup.attendance, startup.marks, startup.calendar].some(r => r.state === 'failed' || r.reason === 'not_requested')) {
+    return fetchPortalSnapshot()
+  }
+  const rest = await fetchPortalSnapshot(['grades', 'courseStatus', 'examSlots'])
+  assertCurrentSession(token)
+  return {
+    ...startup,
+    grades: rest.grades,
+    gradeScale: rest.gradeScale,
+    courseStatus: rest.courseStatus,
+    examSlots: rest.examSlots,
   }
 }
 
-/** Grade history + grading bands, both from the same menu id. */
-export async function fetchPortalGradesWithScale(): Promise<{
-  state: PortalReportState
-  grades: PortalGradeSummary | null
-  scale: PortalGradeBand[]
-  reason: string
-  retrievedAt: string | null
-}> {
-  try {
-    const res = await fetchPortalReport(PORTAL_FORM.GRADES)
-    if (portalReportIsEmpty(res.html)) {
-      return { state: 'empty', grades: null, scale: [], reason: 'empty_source', retrievedAt: res.retrievedAt }
-    }
-    return {
-      state: 'data',
-      grades: parsePortalGrades(res.html),
-      scale: parsePortalGradeScale(res.html),
-      reason: '',
-      retrievedAt: res.retrievedAt,
-    }
-  } catch (err) {
-    return {
-      state: 'failed',
-      grades: null,
-      scale: [],
-      reason: err instanceof Error ? err.message : String(err),
-      retrievedAt: null,
-    }
-  }
+export async function fetchPortalMarksWithIds() {
+  const { marks: { state, data, reason, retrievedAt }, subjectIds } = await fetchPortalSnapshot(['marks'])
+  return { state, marks: data ?? [], subjectIds, reason, retrievedAt }
+}
+
+export async function fetchPortalGradesWithScale() {
+  const { grades: { state, data, reason, retrievedAt }, gradeScale } = await fetchPortalSnapshot(['grades'])
+  return { state, grades: data, scale: gradeScale, reason, retrievedAt }
 }
 
 export function hasPortalSession(): boolean {
   return Boolean(getPortalToken())
-}
-
-function toNumber(raw: string, fallback = 0): number {
-  const value = Number.parseFloat(raw)
-  return Number.isFinite(value) ? value : fallback
 }
 
 /**
@@ -250,12 +229,18 @@ export function portalAttendanceToCourses(
   slotByCourseKey: Record<string, string>,
 ): AttendanceCourse[] {
   if (!portal) return []
-  return portal.courses.map((course) => {
+  return portal.courses.flatMap((course) => {
+    const raw = course.percent.raw.replace(/%$/, '').trim()
+    const percent = Number(raw)
+    if (!raw || !Number.isFinite(percent) || percent < 0 || percent > 100) return []
     const slotKey = Object.keys(slotByCourseKey).find((key) => key.startsWith(`${course.code}|`))
     const slot = slotKey ? slotByCourseKey[slotKey] ?? '' : ''
     const isPractical = /^(P\d|L\d)/.test(slot.toUpperCase())
-    const maxHours = toNumber(course.maxHours.raw)
-    const absentHours = toNumber(course.absentHours.raw)
+    const total = course.maxHours.numeric ?? 0
+    const attended = course.attendedHours.numeric
+    const absent = course.absentHours.numeric ?? (attended === null ? null : total - attended)
+    const usable = absent !== null && absent >= 0 && absent <= total
+      && (attended === null || attended + absent === total)
     return {
       code: course.code,
       title: course.title,
@@ -263,9 +248,9 @@ export function portalAttendanceToCourses(
       faculty: '',
       slot,
       room: '',
-      conducted: maxHours,
-      absent: absentHours,
-      percent: toNumber(course.percent.raw),
+      conducted: usable ? total : 0,
+      absent: usable ? absent : 0,
+      percent,
       credit: 0,
       category: '',
     }
@@ -274,12 +259,12 @@ export function portalAttendanceToCourses(
 
 /** Portal marks → the internal-mark shape the Marks screen already renders. */
 export function portalMarksToInternalMarks(marks: PortalMark[]): InternalMark[] {
-  return marks.map((mark) => ({
-    courseCode: mark.code,
-    test: 'Total',
-    max: toNumber(mark.max.raw),
-    scored: toNumber(mark.scored.raw),
-  }))
+  return marks.flatMap(mark => {
+    const scored = mark.scored.numeric
+    const max = mark.max.numeric
+    if (scored === null || max === null || max <= 0 || scored < 0) return []
+    return [{ courseCode: mark.code, test: 'Total', max, scored }]
+  })
 }
 
 export interface CalendarDaySummary {

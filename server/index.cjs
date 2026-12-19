@@ -1106,11 +1106,15 @@ app.post('/auth/login', async (req, res) => {
       }),
       'attendance warmup'
     )
-    console.log(`[login] Warmup attendance page status: ${warmupResp.status}`)
+
+
+    const attendanceType = warmupResp.headers?.['content-type'] || 'text/html'
+    if (warmupResp.status === 401 || hasUpstreamAuthDrift(attendanceType, warmupResp.data)) {
+      return res.status(401).json({ error: 'Academia session expired. Please sign in again.', reason: 'auth_drift' })
+    }
 
     // Collect all cookies for this domain
     const allCookies = jar.toJSON().cookies || []
-    console.log(`[login] Total cookies collected: ${allCookies.length} — ${allCookies.map(c => c.key).join(', ')}`)
     const cookieString = allCookies.map(c => `${c.key}=${c.value}`).join('; ')
 
     if (!cookieString) {
@@ -1133,6 +1137,12 @@ app.post('/auth/login', async (req, res) => {
       lastSeenAt: now,
       expiresAt: now + ttl,
     })
+    // Sign-in already fetched this exact page. Reuse it only for this new
+    // session within the proxy's existing 20-second window.
+    if (warmupResp.status === 200 && /^text\/html/i.test(attendanceType)
+      && typeof warmupResp.data === 'string' && warmupResp.data.includes('pageSanitizer.sanitize')) {
+      proxyCacheSet(sessionToken, '/page/My_Attendance', 200, attendanceType, Buffer.from(warmupResp.data))
+    }
     recordAuthEvent('login_success', {
       reason: 'authenticated',
       email: normalizedEmail,

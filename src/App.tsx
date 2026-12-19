@@ -1,15 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react"
-import { Home, BarChart2, Clock3, CalendarDays, TrendingUp, User, UtensilsCrossed, Check, Users, BookOpen, Globe } from "lucide-react"
-import { groupClasses, fetchTimetableProfilePatch } from './lib/api'
-import { gsap } from 'gsap'
-import { useReducedMotion } from './lib/useReducedMotion'
+import PortalPlanner from './components/PortalPlanner'
+import { googleOnlyFrom, portalUrl } from './lib/portalAccess'
+import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react"
+import { Home, BarChart2, Clock3, CalendarDays, TrendingUp, User, UtensilsCrossed, Users, BookOpen, Globe } from "./components/NavIcons"
+import { groupClasses } from './lib/api'
 import { ModalSheet } from './components/ModalSheet'
 import { marksRoster } from './lib/marksRoster'
 import { sumDecimals } from './domain/exact'
-import { CartesianGrid, Area, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
-import {
-  classesSafeToMiss, classesNeededToReach,
-} from "./data/real-data"
+import { MarksChart } from './components/MarksChart'
+import { attendancePlan, attnClass, hasClassTotals, overallPct, ATTENDANCE_THRESHOLD_PCT } from './domain/attendance'
 import type { AttendanceCourse, InternalMark, StudentInfo } from "./data/real-data"
 import { DAY_KEYS, DAY_LONG_LABEL, DAY_SHORT_LABEL, MEAL_LABEL, MEAL_WINDOW_TEXT, getActiveMeal, getDayKeyFromDate, getDayTypeFromDate, getMenuForDay, isNonVegItem } from "./data/mess-schedule"
 import type { MessDayKey, MessMealKey } from "./data/mess-schedule"
@@ -19,6 +17,7 @@ import type { PortalMarkComponent } from "./lib/adapters/portalParse"
 import {
   fetchPortalMarkDrilldown,
   fetchPortalSnapshot,
+  openPortalReports,
   portalAttendanceToCourses,
   portalMarksToInternalMarks,
   dayOrderForDate,
@@ -34,14 +33,9 @@ import {
 import * as sessionStorageLib from "./lib/storage"
 import { persistCredentials, clearCredentials, isAutoReloginOptedIn, setAutoReloginOptIn, hasStoredCredentials } from "./lib/credentials"
 import { ExpandableNav } from "./components/expandable-tabs"
-import { HeroBadge } from "./components/HeroBadge"
 import { GradualBlur } from "./components/GradualBlur"
-import Grainient from "./components/Grainient"
-import { LightRays } from "./components/LightRays"
-import BlurText from "./components/BlurText"
 import { AcademiaLogo } from "./components/AcademiaLogo"
 import StudentPass from "./components/StudentPass"
-import type { CardData, CardState } from "./components/Lanyard/cardTextureDrawer"
 import changelogEntriesData from "./data/changelog.json"
 
 const loadSessionSnapshot = sessionStorageLib.loadSessionSnapshot
@@ -266,34 +260,6 @@ function useClock(): number {
     return () => clearInterval(id)
   }, [])
   return now
-}
-
-function useCountUp(target: number, duration = 900): number {
-  const [val, setVal] = useState(0)
-  const reducedMotion = useReducedMotion()
-  useEffect(() => {
-    let raf = 0
-    if (target === 0 || reducedMotion) {
-      raf = requestAnimationFrame(() => setVal(target))
-      return () => cancelAnimationFrame(raf)
-    }
-    let start: number | null = null
-    const step = (ts: number) => {
-      if (!start) start = ts
-      const progress = Math.min((ts - start) / duration, 1)
-      // easeOutCubic
-      const eased = 1 - Math.pow(1 - progress, 3)
-      // Snap to the exact target on the final frame so the displayed number is
-      // the raw value (no rounding loss). Intermediate frames stay smooth via
-      // a 1-decimal quantization that only affects the animation, not the
-      // final settled value.
-      setVal(progress >= 1 ? target : parseFloat((eased * target).toFixed(1)))
-      if (progress < 1) raf = requestAnimationFrame(step)
-    }
-    raf = requestAnimationFrame(step)
-    return () => cancelAnimationFrame(raf)
-  }, [target, duration, reducedMotion])
-  return val
 }
 
 function useNowTimestamp(intervalMs = 60_000): number {
@@ -719,22 +685,6 @@ function applyCourseSlotOverrides(
   })
 }
 
-function overallPct(courses: AttendanceCourse[]): number | null {
-  if (!courses.length) return null
-  // Use the server-reported percent weighted by conducted hours.
-  // This avoids being fooled when the absent column is missing/zeroed in the
-  // source HTML (the portal comments it out in recent revisions).
-  const totalConducted = courses.reduce((s, c) => s + c.conducted, 0)
-  if (totalConducted > 0) {
-    return courses.reduce((s, c) => s + c.percent * c.conducted, 0) / totalConducted
-  }
-  // Fallback: unweighted average of server-reported percentages.
-  return courses.reduce((s, c) => s + c.percent, 0) / courses.length
-}
-
-// Render a number with full precision, no rounding or padding. Trailing
-// zeros are not added; whatever JS stringifies for the underlying float is
-// what the user sees. Non-finite or null inputs render as '0'.
 function formatExactNumber(n: number | null | undefined): string {
   // Missing data renders as an em dash — never as 0 (missing is not zero).
   if (n === null || n === undefined || !Number.isFinite(n)) return '—'
@@ -748,13 +698,11 @@ function formatExactNumber(n: number | null | undefined): string {
 function formatDerivedNumber(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return '—'
   const rounded = Math.round(n * 100) / 100
-  return Number.isInteger(rounded) ? String(rounded) : String(rounded)
+  return String(rounded)
 }
 
-function attnClass(pct: number | null): "danger" | "ok" | "unknown" {
-  if (pct === null || !Number.isFinite(pct)) return "unknown"
-  // SRM policy: exactly 75% is compliant; only below 75% is at risk.
-  return pct >= 75 ? "ok" : "danger"
+function classCount(count: number) {
+  return count + (count === 1 ? ' class' : ' classes')
 }
 
 // Structured outcome of a source sync. These stay distinct on purpose: a 403
@@ -789,7 +737,7 @@ function classifySourceError(err: unknown): { state: SourceSyncState; message: s
   if (msg.includes("captcha")) {
     return {
       state: "captcha_required",
-      message: "SRM needs a CAPTCHA before it will release your data. Finish it from the Portal screen.",
+      message: "Academia requested verification. Open the official Academia site to continue.",
     }
   }
   if (
@@ -826,7 +774,7 @@ function classifySourceError(err: unknown): { state: SourceSyncState; message: s
   if (msg.includes("http 403") || msg.includes("denies access") || msg.includes("disabled between semesters")) {
     return {
       state: "upstream_failure",
-      message: "Academia refused this page (HTTP 403). Retry later or connect Student Portal.",
+      message: "Academia has restricted this report. Try again later or open Student Portal.",
     }
   }
   if (msg.includes("http 5") || msg.includes("server error")) {
@@ -1051,10 +999,10 @@ function usePullToRefresh(onRefresh: () => void, enabled: boolean) {
 }
 
 // ─── Attendance donut ─────────────────────────────────────────────────────────
-function AttendanceDonut({ pct, animated, hasData = true }: { pct: number; animated: number; hasData?: boolean }) {
+function AttendanceDonut({ pct, hasData = true }: { pct: number; hasData?: boolean }) {
   const r = 34
   const circ = 2 * Math.PI * r
-  const dash = hasData ? (animated / 100) * circ : 0
+  const dash = hasData ? (pct / 100) * circ : 0
   const cls = hasData ? attnClass(pct) : 'unknown'
   const strokeColor = !hasData || cls === 'unknown' ? 'var(--ink-7, #8E8E93)' : cls === 'ok' ? '#34C759' : '#FF3B30'
   return (
@@ -1070,9 +1018,9 @@ function AttendanceDonut({ pct, animated, hasData = true }: { pct: number; anima
       />
       <text
         x="50" y="50" textAnchor="middle" dominantBaseline="central"
-        className={`att-donut-label${hasData && formatDerivedNumber(animated).length > 4 ? ' long' : ''}`}
+        className={`att-donut-label${hasData && formatDerivedNumber(pct).length > 4 ? ' long' : ''}`}
       >
-        {hasData ? `${formatDerivedNumber(animated)}%` : '—'}
+        {hasData ? `${formatDerivedNumber(pct)}%` : '—'}
       </text>
     </svg>
   )
@@ -1330,15 +1278,6 @@ function CalendarScreen({ events, loading, error, onDayOrderSync }: {
   )
 }
 
-function LoginSpotlight({ compact = false }: { compact?: boolean }) {
-  return (
-    <div className={`login-spotlight-wrap${compact ? ' compact' : ''}`} aria-hidden>
-      <span className="login-spotlight login-spotlight-primary" />
-      <span className="login-spotlight login-spotlight-secondary" />
-    </div>
-  )
-}
-
 function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
   const [step, setStep] = useState<LoginStep>("email")
   const [emailInput, setEmailInput] = useState("")
@@ -1353,34 +1292,15 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
   })
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
-  const [cardState, setCardState] = useState<CardState>("blank")
-  const [verifiedProfile, setVerifiedProfile] = useState<Partial<StudentInfo>>({})
   const [cardPalette, setCardPalette] = useState('campus')
+  const [plannerOpen, setPlannerOpen] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  const cardData = useMemo<CardData>(() => {
-    const local = emailLocalPart(normalizedEmail) || ""
-    // Derive a readable display name from the email local part.
-    // SRM NetIDs like "as6977" are IDs (contain digits) — show "Student" instead.
-    // Name-style emails like "john.doe" or "rahul" produce "John Doe" / "Rahul".
-    const parts = local.split(/[._-]+/).filter(Boolean)
-    const looksLikeName = parts.length > 1 || (parts.length === 1 && !/\d/.test(local) && local.length >= 3)
-    const displayName = local
-      ? looksLikeName
-        ? local.replace(/[._-]+/g, " ").replace(/\b\w/g, c => c.toUpperCase())
-        : "Student"
-      : "Welcome to Arch"
-    return {
-      name: verifiedProfile.name || (local ? displayName : ''),
-      regNo: verifiedProfile.regNo || local.toUpperCase(),
-      program: verifiedProfile.program || '',
-      department: cardState === "blank" ? "" : "SRMIST",
-      year: "",
-      section: "",
-      semester: verifiedProfile.semester || '',
-      email: normalizedEmail,
-    }
-  }, [normalizedEmail, cardState, verifiedProfile])
+  const local = emailLocalPart(normalizedEmail)
+  const cardData = {
+    name: !local ? '' : /\d/.test(local) ? 'Student' : local.replace(/[._-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()),
+    regNo: local.toUpperCase(),
+  }
 
   useEffect(() => {
     const timer = setTimeout(() => inputRef.current?.focus(), 80)
@@ -1390,25 +1310,26 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
   function handleEmailNext(e: React.FormEvent) {
     e.preventDefault()
     if (!normalizedEmail) return
+    if (!/^[^@\s]+@srmist\.edu\.in$/i.test(normalizedEmail)) {
+      setError('Use your NetID or your @srmist.edu.in email.')
+      return
+    }
     setEmailInput(normalizedEmail)
     setError("")
     setStep("password")
   }
 
   const loginAbortRef = useRef<AbortController | null>(null)
-  const loginHandoffRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => {
     return () => {
       loginAbortRef.current?.abort()
-      if (loginHandoffRef.current !== null) clearTimeout(loginHandoffRef.current)
     }
   }, [])
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault()
-    if (!password || loading || cardState === 'filling' || cardState === 'ready') return
+    if (!password || loading) return
     setError("")
-    setCardState("blank")
     setLoading(true)
     // Cancel any in-flight login (e.g., rapid retry) before starting a new one.
     loginAbortRef.current?.abort()
@@ -1420,17 +1341,6 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
       if (controller.signal.aborted) return
       if (result.success) {
         persistSessionSnapshot({ email: loginEmail, trusted, loginAt: Date.now() })
-        let profileTimeout: ReturnType<typeof setTimeout> | undefined
-        try {
-          const profile = await Promise.race([
-            fetchTimetableProfilePatch(),
-            new Promise<Partial<StudentInfo>>(resolve => { profileTimeout = setTimeout(() => resolve({}), 4000) }),
-          ])
-          if (controller.signal.aborted) return
-          setVerifiedProfile(profile)
-        } catch { /* Profile can load on the dashboard when SRM is unavailable. */ }
-        finally { clearTimeout(profileTimeout) }
-        if (controller.signal.aborted) return
         // Persist credentials for silent re-auth on session expiry / Academia
         // forcing the 2-session cap. The user opts in via the checkbox; the
         // password is encrypted at rest with a non-extractable WebCrypto key.
@@ -1444,22 +1354,11 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
         if (result.sessionTerminated) {
           try { sessionStorage.setItem('arch.loginNotice', 'Signed out other devices to log you in.') } catch { /* ignore */ }
         }
-        // Let the texture finish once, then open the dashboard.
-        const prefersReduced =
-          typeof window !== "undefined" &&
-          window.matchMedia("(prefers-reduced-motion: reduce)").matches
-        setCardState("filling")
-        loginHandoffRef.current = setTimeout(() => {
-          if (prefersReduced) { onSuccess(loginEmail); return }
-          setCardState('ready')
-          loginHandoffRef.current = setTimeout(() => onSuccess(loginEmail), 1000)
-        }, prefersReduced ? 0 : 1200)
+        onSuccess(loginEmail)
       } else {
-        setCardState("error")
         setError(result.error || "Login failed. Check credentials.")
       }
     } catch {
-      setCardState("error")
       setError("Network error — make sure the server is running.")
     } finally {
       setLoading(false)
@@ -1468,65 +1367,34 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
 
   return (
     <div className={`login-screen ${step === "password" ? "password-step" : ""} desktop-rays`}>
-      <div className="login-lightrays" aria-hidden>
-        <LightRays
-          raysOrigin="top-center"
-          raysColor="#ffffff"
-          raysSpeed={0.6}
-          lightSpread={0.3}
-          rayLength={3}
-          followMouse={true}
-          mouseInfluence={0.1}
-          noiseAmount={0}
-          distortion={0}
-          className="custom-rays"
-          pulsating={false}
-          fadeDistance={1.2}
-          saturation={0.6}
-        />
+      <div className="login-lightrays" aria-hidden="true" />
+      {plannerOpen && (
+        <ModalSheet label="Plan attendance offline" onClose={() => setPlannerOpen(false)}>
+          <div className="sheet-panel portal-connect-dialog">
+            <div className="portal-dialog-heading">
+              <h2>Attendance</h2>
+              <button type="button" aria-label="Close" onClick={() => setPlannerOpen(false)}>×</button>
+            </div>
+            <PortalPlanner expanded />
+          </div>
+        </ModalSheet>
+      )}
+      <div className={`login-lanyard-slot login-lanyard-slot--${step}`}>
+        <StudentPass data={cardData} palette={cardPalette} />
       </div>
-      <LoginSpotlight compact={step === "password"} />
-      <div
-        className={`login-lanyard-slot login-lanyard-slot--${step}${cardState === "ready" ? " login-lanyard-slot--ready" : ""}`}
-      >
-        <StudentPass state={cardState} data={cardData} palette={cardPalette} />
-      </div>
-      <div className="login-right-panel" aria-hidden>
-        <div className="lrp-header">Why Arch?</div>
-        <ul className="lrp-list">
-          <li><Check size={13} strokeWidth={2.5} className="lrp-check" /><span>Made for the SRM community</span></li>
-          <li><Check size={13} strokeWidth={2.5} className="lrp-check" /><span>Feedback shapes every update</span></li>
-          <li><Check size={13} strokeWidth={2.5} className="lrp-check" /><span>Always free — no paywalls, ever</span></li>
-          <li><Check size={13} strokeWidth={2.5} className="lrp-check" /><span>No ads in your academic dashboard</span></li>
-          <li><Check size={13} strokeWidth={2.5} className="lrp-check" /><span>Open &amp; transparent by design</span></li>
-          <li><Check size={13} strokeWidth={2.5} className="lrp-check" /><span>Your data stays yours</span></li>
-        </ul>
-      </div>
+      <aside className="login-right-panel">
+        <div className="lrp-header">Student Portal</div>
+        <p>From 15 December 2026, sign in to eVarsity with your SRMIST Google account. Arch uses Academia separately.</p>
+        <a className="login-feedback-link" href={portalUrl} target="_blank" rel="noopener noreferrer">Open eVarsity ↗</a>
+        <button type="button" className="login-feedback-link" onClick={() => setPlannerOpen(true)}>Plan attendance offline</button>
+      </aside>
       <div className="login-hero">
         <div className="login-logo login-logo--mobile" aria-hidden>
           <AcademiaLogo />
         </div>
-        <HeroBadge
-          className="login-alpha-hero-badge"
-          text="Alpha version"
-          variant="outline"
-          size="sm"
-          highlighted
-          icon={<span className="hero-badge-alpha" aria-hidden>α</span>}
-        />
-        <BlurText
-          text="Arch"
-          animateBy="letters"
-          direction="top"
-          delay={60}
-          stepDuration={0.38}
-          className="login-title-big"
-        />
+        <h1 className="login-title-big">Arch</h1>
         <div className="login-subtitle">Unofficial SRM student companion</div>
-        <p className="login-tagline">
-          Access your academic records, manage courses, and connect with the university ecosystem.
-        </p>
-        <div className="login-mobile-note">Currently optimized for mobile view.</div>
+        <p className="login-tagline">Check attendance, marks and your next class with your Academia account.</p>
         <div className="login-community-note">
           <a className="login-feedback-link" href={FEEDBACK_MAILTO}>
             Send feedback
@@ -1541,7 +1409,7 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
         </label>
         {step === "email" ? (
           <form onSubmit={handleEmailNext} style={{ display: "flex", flexDirection: "column" }}>
-            <div className="login-step-title">NetID</div>
+            <div className="login-step-title">Academia NetID</div>
             {error && <div className="error-banner" role="alert">{error}</div>}
             <div className="field-wrap">
               <div className="field-input-row">
@@ -1568,17 +1436,21 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
               </div>
             </div>
             <button className="btn-primary" type="submit">Continue</button>
+            <div className="portal-mobile-link">
+              <a href={portalUrl} target="_blank" rel="noopener noreferrer">Student Portal ↗</a>
+              <button type="button" onClick={() => setPlannerOpen(true)}>Plan offline</button>
+            </div>
           </form>
         ) : (
           <form onSubmit={handleLogin} style={{ display: "flex", flexDirection: "column" }}>
-            <div className="login-step-title">Password</div>
+            <div className="login-step-title">Academia password</div>
             {error && <div className="error-banner" role="alert">{error}</div>}
             <div className="login-email-chip">
               <span className="login-email-addr">{normalizedEmail}</span>
               <button
                 type="button"
                 className="login-change-btn"
-                disabled={loading || cardState === 'filling' || cardState === 'ready'}
+                disabled={loading}
                 onClick={() => {
                   setStep("email")
                   setPassword("")
@@ -1621,15 +1493,15 @@ function LoginScreen({ onSuccess }: { onSuccess: (email: string) => void }) {
               <input type="checkbox" checked={autoRelogin} onChange={e => setAutoRelogin(e.target.checked)} />
               <div>
                 <div className="field-checkbox-label">Auto re-login when Academia signs me out</div>
-                <div className="field-checkbox-sub">Password is encrypted locally and used only to re-authenticate when SRM’s 2-session cap or token expiry kicks you out.</div>
+                <div className="field-checkbox-sub">Save an encrypted Academia password on this device.</div>
               </div>
             </label>
-            <button className="btn-primary" type="submit" disabled={loading || cardState === 'filling' || cardState === 'ready'}>
+            <button className="btn-primary" type="submit" disabled={loading}>
               {loading ? (
                 <span style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
                   <span className="spinner" />Signing in…
                 </span>
-              ) : cardState === 'filling' || cardState === 'ready' ? 'Opening dashboard…' : "Sign in"}
+              ) : "Sign in"}
             </button>
             {loading && (
               <div className="login-status-note" role="status" aria-live="polite">
@@ -1655,17 +1527,24 @@ function SourceStatusNotice({ state, message, hasData, updatedLabel, onRetry, re
   onOpenPortal?: () => void
   onReconnect?: () => void
 }) {
-  if (onOpenPortal) {
-    return <button type="button" className="portal-connect-pill" onClick={onOpenPortal}><span aria-hidden="true">{portalConnected ? '●' : '↗'}</span> {portalConnected ? 'Portal connected' : 'Connect Student Portal'} <span className="portal-pill-note">{portalConnected ? 'View sync' : 'Attendance & marks'}</span></button>
+  if (onOpenPortal && !isSourceFailure(state) && state !== 'empty') {
+    return (
+      <button type="button" className="portal-connect-pill" onClick={onOpenPortal}>
+        <span aria-hidden="true">{portalConnected ? '●' : '↗'}</span>
+        {portalConnected ? 'Portal connected' : 'Student Portal'}
+        <span className="portal-pill-note">{portalConnected ? 'View sync' : 'Reports & sign-in'}</span>
+      </button>
+    )
   }
   if (isSourceFailure(state)) {
-    if (hasData) {
+    if (hasData && state !== 'auth_failure') {
       return (
         <div className="source-stale-strip" role="status">
           <span className="source-stale-dot" aria-hidden="true" />
           <span className="source-stale-text">
             Showing last good data{updatedLabel ? ` from ${updatedLabel}` : ''}. {message}
           </span>
+          {onOpenPortal && <button type="button" className="source-retry-btn" onClick={onOpenPortal}>Portal</button>}
           <button type="button" className="source-retry-btn" onClick={onRetry} disabled={refreshing}>
             {refreshing ? 'Retrying…' : 'Retry'}
           </button>
@@ -1674,9 +1553,10 @@ function SourceStatusNotice({ state, message, hasData, updatedLabel, onRetry, re
     }
     return (
       <div className="source-failure-card" role="alert">
-        <div className="source-failure-kicker">Attendance unavailable</div>
+        <div className="source-failure-kicker">{hasData ? 'Academia needs attention' : 'Attendance unavailable'}</div>
         <div className="source-failure-msg">{message}</div>
         <div className="source-failure-actions">
+          {onOpenPortal && <button type="button" className="source-retry-btn" onClick={onOpenPortal}>Student Portal</button>}
           {state === 'auth_failure' && onReconnect ? (
             <button type="button" className="source-retry-btn source-portal-btn" onClick={onReconnect}>
               Sign in again
@@ -1695,7 +1575,7 @@ function SourceStatusNotice({ state, message, hasData, updatedLabel, onRetry, re
       <div className="source-failure-card source-empty-card" role="status">
         <div className="source-failure-kicker">No attendance rows</div>
         <div className="source-failure-msg">
-          SRM has no attendance records for this account yet.
+          Academia returned no rows. {onOpenPortal && <button type="button" className="source-retry-btn" onClick={onOpenPortal}>Open Student Portal</button>}
         </div>
       </div>
     )
@@ -1722,10 +1602,11 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
   onReconnect?: () => void
 }) {
   const overall = overallPct(attendance)
-  const animatedOverall = useCountUp(overall ?? 0)
   const hasAttendanceData = overall !== null
-  const below = attendance.filter(c => c.percent < 75)
-  const todayClasses = groupClasses(getTodayClasses(dayOrder, timetableCourses, timetableByDay))
+  const below = attendance.filter(c => attnClass(c.percent) === 'danger')
+  const todayClasses = useMemo(() => groupClasses(getTodayClasses(dayOrder, timetableCourses, timetableByDay)),
+    [dayOrder, timetableCourses, timetableByDay])
+  const scheduleKnown = dayOrder !== null && hasSchedule(dayOrder, timetableCourses, timetableByDay)
   const now = useClock()
   const nowTs = useNowTimestamp()
   const [showDayPicker, setShowDayPicker] = useState(false)
@@ -1758,7 +1639,7 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
     if (student.semester > 0) parts.push(`Sem ${student.semester}`)
     const section = student.section.trim()
     if (section) parts.push(section.toUpperCase())
-    return parts.length > 0 ? parts.join(' · ') : 'Syncing profile…'
+    return parts.join(' · ')
   })()
 
   return (
@@ -1776,10 +1657,12 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
             </button>
           </div>
         </div>
-        <div className="welcome-meta">
-          <span className="meta-pill">{student.regNo || "Loading ID…"}</span>
-          <span className="meta-pill">{semesterSectionLabel}</span>
-        </div>
+        {(student.regNo || semesterSectionLabel) && (
+          <div className="welcome-meta">
+            {student.regNo && <span className="meta-pill">{student.regNo}</span>}
+            {semesterSectionLabel && <span className="meta-pill">{semesterSectionLabel}</span>}
+          </div>
+        )}
       </div>
 
       {!dataLoading && (
@@ -1798,9 +1681,9 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
 
       {/* Quick stats — desktop only */}
       <div className="home-stats-row">
-          <div className={`home-stat-card${!hasAttendanceData || dataLoading ? ' stat-neutral' : overall !== null && overall < 75 ? ' stat-danger' : overall !== null && overall < 85 ? ' stat-warning' : ' stat-safe'}`}>
+          <div className={`home-stat-card${!hasAttendanceData || dataLoading ? ' stat-neutral' : attnClass(overall) === 'danger' ? ' stat-danger' : overall !== null && overall < 85 ? ' stat-warning' : ' stat-safe'}`}>
             <div className="home-stat-label">Attendance</div>
-            <div className="home-stat-value">{dataLoading || !hasAttendanceData ? '—' : `${formatDerivedNumber(animatedOverall)}%`}</div>
+            <div className="home-stat-value">{dataLoading || !hasAttendanceData ? '—' : `${formatDerivedNumber(overall)}%`}</div>
             <div className="home-stat-sub">{hasAttendanceData ? `${attendance.length} course${attendance.length === 1 ? '' : 's'}` : 'no data'}</div>
           </div>
         <div className={`home-stat-card${!hasAttendanceData || dataLoading ? ' stat-neutral' : below.length > 0 ? ' stat-danger' : ' stat-safe'}`}>
@@ -1810,13 +1693,12 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
         </div>
         <div className="home-stat-card stat-neutral">
           <div className="home-stat-label">Today</div>
-          <div className="home-stat-value">{dataLoading ? '—' : todayClasses.length}</div>
-          <div className="home-stat-sub">{todayClasses.length === 1 ? 'class' : 'classes'}</div>
+          <div className="home-stat-value">{scheduleKnown ? todayClasses.length : '—'}</div>
+          <div className="home-stat-sub">{scheduleKnown
+            ? todayClasses.length === 1 ? 'class' : 'classes'
+            : dayOrder ? 'Timetable unavailable' : 'Day order unknown'}</div>
         </div>
       </div>
-
-      <div className="home-desktop-grid">
-      <div className="home-desktop-left">
 
       {/* Next / Current class card */}
       {classStatus && (
@@ -1843,11 +1725,8 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
         </div>
       )}
 
-      </div>{/* /home-desktop-left */}
-
-      <div className="home-desktop-right">
-      {/* Attendance ring */}
-      <div>
+      {/* The desktop summary already shows these figures. */}
+      <div className="home-mobile-summary">
         {dataLoading ? (
           <div className="att-ring-row">
             <div className="skeleton-circle" />
@@ -1867,11 +1746,11 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
           </div>
         ) : (
           <div className="att-ring-row">
-            <AttendanceDonut pct={overall ?? 0} animated={animatedOverall} hasData={hasAttendanceData} />
+            <AttendanceDonut pct={overall ?? 0} hasData={hasAttendanceData} />
             <div className="att-ring-stats-row">
               <div className="att-ring-stat">
                 <div className="stat-label">Attendance</div>
-                <div className={`att-ring-val ${attnClass(overall)}`}>{hasAttendanceData ? `${formatDerivedNumber(animatedOverall)}%` : '—'}</div>
+                <div className={`att-ring-val ${attnClass(overall)}`}>{hasAttendanceData ? `${formatDerivedNumber(overall)}%` : '—'}</div>
                 <div className="stat-sub">{hasAttendanceData ? `${attendance.length} course${attendance.length === 1 ? '' : 's'}` : 'no data'}</div>
               </div>
               <div className="att-ring-divider" />
@@ -1895,8 +1774,6 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
           ))}
         </div>
       )}
-      </div>{/* /home-desktop-right */}
-      </div>{/* /home-desktop-grid */}
 
       {/* Today schedule */}
       <div className="sched-header">
@@ -1913,9 +1790,9 @@ function HomeScreen({ student, fallbackName, attendance, timetableCourses, timet
       {todayClasses.length === 0 && !dataLoading ? (
         <div className="empty-state" style={{ margin: "0 16px" }}>
           <div className="empty-icon"><Icons.Calendar /></div>
-          {isSourceFailure(sourceState)
-            ? 'Today’s classes are unavailable while the source is down — not a free day.'
-            : 'No classes today'}
+          {!dayOrder ? (
+            <button className="calendar-launch-btn" onClick={() => setShowDayPicker(true)}>Choose day order</button>
+          ) : scheduleKnown ? 'No classes today' : 'Timetable unavailable'}
         </div>
       ) : dataLoading ? (
         <div className="sched-skeleton-list">
@@ -2059,41 +1936,15 @@ function AttendanceScreen({
   onReconnect?: () => void
 }) {
   const [activeInsight, setActiveInsight] = useState<"planner" | null>(null)
-  const plannerCourses = useMemo(
-    () => attendance.filter(c => c.conducted > 0).map(c => ({ key: `${c.code}|${c.type}`, course: c })),
-    [attendance]
-  )
+  const plannerCourses = attendance.filter(hasClassTotals)
   const [plannerCourseKey, setPlannerCourseKey] = useState('')
   const [plannedLeaves, setPlannedLeaves] = useState(0)
   const [recoveryClasses, setRecoveryClasses] = useState(3)
-  const effectivePlannerCourseKey = useMemo(() => {
-    if (plannerCourses.length === 0) return ''
-    return plannerCourses.some(c => c.key === plannerCourseKey)
-      ? plannerCourseKey
-      : plannerCourses[0]!.key
-  }, [plannerCourses, plannerCourseKey])
-
-  const plannerCourse = plannerCourses.find(c => c.key === effectivePlannerCourseKey)?.course ?? null
-  const plannerModel = useMemo(() => {
-    if (!plannerCourse) return null
-    const present = Math.max(0, plannerCourse.conducted - plannerCourse.absent)
-    const projectedConducted = plannerCourse.conducted + plannedLeaves
-    const projectedAbsent = plannerCourse.absent + plannedLeaves
-    const projectedPct = projectedConducted > 0 ? ((projectedConducted - projectedAbsent) / projectedConducted) * 100 : 0
-    const recoveryConducted = projectedConducted + recoveryClasses
-    const recoveryPresent = present + recoveryClasses
-    const recoveryPct = recoveryConducted > 0 ? (recoveryPresent / recoveryConducted) * 100 : projectedPct
-    return {
-      projectedPct,
-      recoveryPct,
-      mustAttendAfterLeaves: classesNeededToReach(projectedConducted, projectedAbsent),
-      safeAfterLeaves: classesSafeToMiss(projectedConducted, projectedAbsent),
-    }
-  }, [plannerCourse, plannedLeaves, recoveryClasses])
+  const plannerCourse = plannerCourses.find(c => attendanceCourseKey(c) === plannerCourseKey) ?? plannerCourses[0]
+  const plannerModel = plannerCourse ? attendancePlan(plannerCourse, plannedLeaves, recoveryClasses) : null
   const overall = overallPct(attendance)
-  const animatedOverall = useCountUp(overall ?? 0)
   const hasAttendanceData = overall !== null
-  const atRiskNow = attendance.filter(c => c.percent < 75).length
+  const atRiskNow = attendance.filter(c => attnClass(c.percent) === 'danger').length
   const projectedClass = plannerModel ? attnClass(plannerModel.projectedPct) : 'ok'
 
   return (
@@ -2140,9 +1991,12 @@ function AttendanceScreen({
           <div className="attendance-overview-card">
             <div className="attendance-overview-top">
               <div className="attendance-overview-main">
-                <div className="attendance-overview-kicker">Overall attendance</div>
+                <div className="attendance-overview-kicker">
+                  {attendance.some(c => c.conducted > 0) && attendance.some(c => !c.conducted)
+                    ? 'Attendance with reported hours' : 'Overall attendance'}
+                </div>
                 <div className={`attendance-overview-pct ${attnClass(overall)}`}>
-                  {hasAttendanceData ? `${formatDerivedNumber(animatedOverall)}%` : '—'}
+                  {hasAttendanceData ? `${formatDerivedNumber(overall)}%` : '—'}
                 </div>
               </div>
               <div className="attendance-overview-side">
@@ -2171,26 +2025,20 @@ function AttendanceScreen({
               </div>
             )
           ) : (
-            <>
-              {/* Theory */}
-              <div className="section-header">
-                <span className="section-title">Theory</span>
-              </div>
-              <div className="course-list">
-                {attendance.filter(c => c.type === "Theory").map(c => (
-                  <CourseRow key={c.code + c.title} course={c} />
-                ))}
-              </div>
-
-              <div className="section-header">
-                <span className="section-title">Practicals</span>
-              </div>
-              <div className="course-list">
-                {attendance.filter(c => c.type === "Practical").map(c => (
-                  <CourseRow key={c.code + c.type} course={c} />
-                ))}
-              </div>
-            </>
+            (['Theory', 'Practical'] as const).map(type => {
+              const courses = attendance.filter(c => c.type === type)
+              if (!courses.length) return null
+              return (
+                <Fragment key={type}>
+                  <div className="section-header">
+                    <span className="section-title">{type === 'Theory' ? 'Theory' : 'Practicals'}</span>
+                  </div>
+                  <div className="course-list">
+                    {courses.map(course => <CourseRow key={attendanceCourseKey(course)} course={course} />)}
+                  </div>
+                </Fragment>
+              )
+            })
           )}
           </div>
         </div>
@@ -2202,19 +2050,19 @@ function AttendanceScreen({
         <ModalSheet label="Attendance leave planner" className="insight-sheet-backdrop" onClose={() => setActiveInsight(null)}>
           <div className="sheet-panel insight-sheet-panel" onClick={(e) => e.stopPropagation()}>
             <div className="sheet-handle" />
-            <div className="sheet-title">Attendance risk prediction + leave planner</div>
-            <div className="sheet-body">Plan classes to miss and instantly check recovery required for the 75% rule.</div>
+            <div className="sheet-title">Leave planner</div>
+            <div className="sheet-body">See how missed classes affect your {ATTENDANCE_THRESHOLD_PCT}% target.</div>
             <div className="attendance-planner-card">
               <div className="attendance-planner-grid">
                 <label className="attendance-planner-field course">
                   <span>Course</span>
                   <select
-                    value={effectivePlannerCourseKey}
+                    value={plannerCourse ? attendanceCourseKey(plannerCourse) : ''}
                     onChange={(e) => setPlannerCourseKey(e.target.value)}
                     disabled={plannerCourses.length === 0}
                   >
-                    {plannerCourses.map(({ key, course }) => (
-                      <option key={key} value={key}>
+                    {plannerCourses.map(course => (
+                      <option key={attendanceCourseKey(course)} value={attendanceCourseKey(course)}>
                         {course.code} · {course.type}
                       </option>
                     ))}
@@ -2245,8 +2093,8 @@ function AttendanceScreen({
                 <>
                   <div className="attendance-planner-stats">
                     <div className="attendance-planner-stat">
-                      <span className="k">At risk now</span>
-                      <span className="v">{atRiskNow}</span>
+                      <span className="k">Current</span>
+                      <span className="v">{formatExactNumber(plannerCourse.percent)}%</span>
                     </div>
                     <div className="attendance-planner-stat">
                       <span className="k">Projected</span>
@@ -2258,15 +2106,11 @@ function AttendanceScreen({
                     </div>
                   </div>
                   <div className={`attendance-planner-note ${projectedClass}`}>
-                    {plannerModel.projectedPct > 75
-                      ? `You can take ${plannedLeaves} leave class${plannedLeaves === 1 ? '' : 'es'} in ${plannerCourse.code} and stay above 75%.`
-                      : plannerModel.projectedPct === 75
-                        ? `${plannerCourse.code} lands exactly at 75%. Further leaves will push this below threshold.`
-                        : `${plannerCourse.code} drops below 75%. Attend at least ${plannerModel.mustAttendAfterLeaves} consecutive class${plannerModel.mustAttendAfterLeaves === 1 ? '' : 'es'} to recover.`}
-                  </div>
-                  <div className="attendance-planner-foot">
-                    <span>Safe to miss after plan: <strong>{plannerModel.safeAfterLeaves}</strong></span>
-                    <span>Need to attend after plan: <strong>{plannerModel.mustAttendAfterLeaves}</strong></span>
+                    {plannerModel.need > 0
+                      ? `Attend the next ${classCount(plannerModel.need)} to reach ${ATTENDANCE_THRESHOLD_PCT}%.`
+                      : plannerModel.safe > 0
+                        ? `You can miss ${classCount(plannerModel.safe)} more and stay at or above ${ATTENDANCE_THRESHOLD_PCT}%.`
+                        : `Missing another class would put you below ${ATTENDANCE_THRESHOLD_PCT}%.`}
                   </div>
                 </>
               ) : (
@@ -2288,44 +2132,6 @@ function AttendanceScreen({
 }
 
 function MarksScreen({ attendance, marks }: { attendance: AttendanceCourse[]; marks: InternalMark[] }) {
-  // No rounding on marks display — show the exact value the website returned
-  // (or the exact derived ratio). formatMarkValue keeps it readable when the
-  // underlying number is an integer, but never truncates fractional digits.
-  const formatMarkValue = (value: number) => formatExactNumber(value)
-
-  const renderMarksTooltip = (tooltipProps: unknown) => {
-    if (!tooltipProps || typeof tooltipProps !== 'object') return null
-    const { active, payload, label } = tooltipProps as {
-      active?: boolean
-      payload?: ReadonlyArray<{
-        dataKey?: string
-        value?: number | string | null
-        payload?: { pct?: number; scored?: number; max?: number; isOrigin?: boolean }
-      }>
-      label?: string | number
-    }
-    if (!active || !payload || payload.length === 0) return null
-    const primary = payload.find((item) => item.dataKey === 'pct')
-      ?? payload.find((item) => item.dataKey === 'failPct')
-      ?? payload[0]
-    if (!primary) return null
-    const source = primary.payload
-    const pctRaw = typeof primary.value === 'number' ? primary.value : Number(primary.value ?? source?.pct ?? 0)
-    const pct = Number.isFinite(pctRaw) ? pctRaw : 0
-    if (source?.isOrigin) return null
-    const scored = source?.scored ?? 0
-    const max = source?.max ?? 0
-    return (
-      <div className="marks-tooltip">
-        <div className="marks-tooltip-label">{String(label ?? '')}</div>
-        <div className="marks-tooltip-value">
-          {formatMarkValue(scored)}/{formatMarkValue(max)} ({formatExactNumber(pct)}%)
-        </div>
-        {pct < 50 && <div className="marks-tooltip-fail">Below pass threshold</div>}
-      </div>
-    )
-  }
-
   const marksByCode = useMemo(() => {
     const map: Record<string, InternalMark[]> = {}
     for (const mk of marks) {
@@ -2392,28 +2198,8 @@ function MarksScreen({ attendance, marks }: { attendance: AttendanceCourse[]; ma
   const totalScored = sumDecimals(marks.map(row => row.scored))
   const totalPossible = sumDecimals(marks.map(row => row.max))
 
-  const marksByCourseCode: Record<string, { scored: number; max: number }> = {}
-  for (const mk of marks) {
-    const codeKey = normalizeCourseCode(mk.courseCode)
-    if (!marksByCourseCode[codeKey]) marksByCourseCode[codeKey] = { scored: 0, max: 0 }
-    marksByCourseCode[codeKey]!.scored += mk.scored
-    marksByCourseCode[codeKey]!.max += mk.max
-  }
-  const enteredCourseCount = Object.keys(marksByCourseCode).length
+  const enteredCourseCount = Object.keys(marksByCode).length
   const renderRow = (row: (typeof courseRows)[number]) => {
-    const chartData = row.tests.map((test) => ({
-      label: test.label,
-      // Recharts needs numeric values for the y-axis; we feed it the raw
-      // (unrounded) numbers. Tooltips and labels are rendered separately
-      // using formatExactNumber, so no precision is lost on display.
-      pct: test.pct,
-      scored: test.scored,
-      max: test.max,
-    }))
-    const plotData = chartData.length > 0
-      ? [{ label: '__origin__', pct: 0, scored: 0, max: 0, isOrigin: true }, ...chartData]
-      : chartData
-
     return (
       <div key={row.codeKey} className="course-item">
         <div className="course-item-top">
@@ -2425,7 +2211,7 @@ function MarksScreen({ attendance, marks }: { attendance: AttendanceCourse[]; ma
           </div>
           <div className="marks-course-pct-wrap">
             <div className={`marks-course-pct ${row.runningPct < 50 ? 'danger' : 'ok'}`}>
-              {row.tests.length > 0 ? `${formatMarkValue(row.scoredTotal)}/${formatMarkValue(row.obtainedMax)}` : '—'}
+              {row.tests.length > 0 ? `${formatExactNumber(row.scoredTotal)}/${formatExactNumber(row.obtainedMax)}` : '—'}
             </div>
             <div className="marks-course-pct-sub">Total Marks</div>
           </div>
@@ -2435,116 +2221,21 @@ function MarksScreen({ attendance, marks }: { attendance: AttendanceCourse[]; ma
           <div className="marks-empty-line">No marks entered yet</div>
         ) : (
           <div className="marks-course-body">
-            {row.tests.length > 0 && (
-              <div className="marks-mini-chart">
-                <div className="marks-mini-chart-plot">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart
-                      data={plotData}
-                      margin={{ top: 12, right: 10, left: 10, bottom: 26 }}
-                    >
-                      <defs>
-                        <linearGradient id={`miniMarksGradient-${row.codeKey}`} x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#4F7EFF" stopOpacity="0.42" />
-                          <stop offset="65%" stopColor="#4F7EFF" stopOpacity="0.18" />
-                          <stop offset="100%" stopColor="#4F7EFF" stopOpacity="0.02" />
-                        </linearGradient>
-                        <filter id={`miniMarksGlow-${row.codeKey}`}>
-                          <feGaussianBlur stdDeviation="3.2" result="miniGlow" />
-                          <feMerge>
-                            <feMergeNode in="miniGlow" />
-                            <feMergeNode in="SourceGraphic" />
-                          </feMerge>
-                        </filter>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(79, 126, 255, 0.26)" vertical={false} horizontal />
-                      <XAxis
-                        dataKey="label"
-                        tickFormatter={(value: string | number) => (value === '__origin__' ? '' : String(value))}
-                        tick={{ fill: 'rgba(174, 174, 178, 0.86)', fontSize: 9.2, fontWeight: 800 }}
-                        tickLine={{ stroke: 'rgba(79, 126, 255, 0.35)' }}
-                        axisLine={{ stroke: 'rgba(79, 126, 255, 0.38)' }}
-                        tickMargin={6}
-                        height={28}
-                      />
-                      <YAxis
-                        domain={[0, 100]}
-                        ticks={[0, 50, 100]}
-                        tick={{ fill: 'rgba(174, 174, 178, 0.74)', fontSize: 8.8, fontWeight: 700 }}
-                        tickLine={{ stroke: 'rgba(79, 126, 255, 0.35)' }}
-                        axisLine={{ stroke: 'rgba(79, 126, 255, 0.38)' }}
-                        width={26}
-                      />
-                      <ReferenceLine y={0} stroke="rgba(79, 126, 255, 0.42)" strokeWidth={1.1} />
-                      <ReferenceLine y={50} stroke="rgba(255, 152, 0, 0.55)" strokeDasharray="4 4" strokeWidth={1.5} label={{ value: '50%', position: 'right', fill: 'rgba(255, 152, 0, 0.85)', fontSize: 8.8, fontWeight: 700 }} />
-                      <Tooltip
-                        cursor={{ stroke: 'rgba(79, 126, 255, 0.6)', strokeWidth: 2, strokeDasharray: '4 4' }}
-                        content={renderMarksTooltip}
-                      />
-                      <Area
-                        dataKey="pct"
-                        type="monotone"
-                        fill={`url(#miniMarksGradient-${row.codeKey})`}
-                        fillOpacity={1}
-                        stroke="none"
-                        isAnimationActive
-                        animationDuration={1400}
-                        animationEasing="ease-out"
-                        animationBegin={0}
-                      />
-                      {chartData.map((point, idx) => (
-                        <ReferenceLine
-                          key={`${row.codeKey}-guide-${point.label}-${idx}`}
-                          segment={[{ x: point.label, y: 0 }, { x: point.label, y: point.pct }]}
-                          stroke="rgba(107, 160, 255, 0.44)"
-                          strokeDasharray="2 3"
-                          strokeWidth={1}
-                        />
-                      ))}
-                      <Line
-                        dataKey="pct"
-                        type="monotone"
-                        stroke="#4F7EFF"
-                        strokeWidth={4.5}
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        isAnimationActive
-                        animationDuration={1700}
-                        animationEasing="ease-in-out"
-                        animationBegin={300}
-                        filter={`url(#miniMarksGlow-${row.codeKey})`}
-                        dot={{
-                          fill: '#FFFFFF',
-                          stroke: '#4F7EFF',
-                          strokeWidth: 3,
-                          r: 5.5,
-                          filter: 'drop-shadow(0px 3px 6px rgba(79, 126, 255, 0.6))',
-                        }}
-                        activeDot={{
-                          fill: '#6BA0FF',
-                          stroke: '#FFFFFF',
-                          strokeWidth: 3.5,
-                          r: 7.5,
-                          filter: 'drop-shadow(0px 3px 10px rgba(79, 126, 255, 0.8))',
-                        }}
-                      />
-                    </LineChart>
-                  </ResponsiveContainer>
-                </div>
-                <div className="marks-mini-details" role="list" aria-label="Per-test marks details">
-                  {row.tests.map((test, idx) => (
-                    <div
-                      key={`${row.codeKey}-mini-${idx}`}
-                      className={`marks-mini-detail-chip ${test.pct < 50 ? 'fail' : 'ok'}`}
-                      role="listitem"
-                    >
-                      <span>{test.label}</span>
-                      <strong>{formatExactNumber(test.scored)}/{formatExactNumber(test.max)}</strong>
-                    </div>
-                  ))}
-                </div>
+            <div className="marks-mini-chart">
+              <MarksChart courseCode={row.course.code} tests={row.tests} formatNumber={formatExactNumber} />
+              <div className="marks-mini-details" role="list" aria-label="Per-test marks details">
+                {row.tests.map((test, idx) => (
+                  <div
+                    key={`${row.codeKey}-mini-${idx}`}
+                    className={`marks-mini-detail-chip ${test.pct < 50 ? 'fail' : 'ok'}`}
+                    role="listitem"
+                  >
+                    <span>{test.label}</span>
+                    <strong>{formatExactNumber(test.scored)}/{formatExactNumber(test.max)}</strong>
+                  </div>
+                ))}
               </div>
-            )}
+            </div>
           </div>
         )}
       </div>
@@ -2604,27 +2295,14 @@ function MarksScreen({ attendance, marks }: { attendance: AttendanceCourse[]; ma
 
 function CourseRow({ course }: { course: AttendanceCourse }) {
   const cls = attnClass(course.percent)
-  const need = classesNeededToReach(course.conducted, course.absent)
-  const safe = classesSafeToMiss(course.conducted, course.absent)
-  const presentHours = Math.max(0, course.conducted - course.absent)
-  const guidanceMode: 'attend' | 'miss' | 'limit' = need > 0 ? 'attend' : safe > 0 ? 'miss' : 'limit'
-  const guidanceLabel = guidanceMode === 'attend'
-    ? 'Must attend'
-    : guidanceMode === 'miss'
-      ? 'Can miss'
-      : 'At limit'
-  const guidanceValue = guidanceMode === 'attend'
-    ? `${need} class${need === 1 ? '' : 'es'}`
-    : guidanceMode === 'miss'
-      ? `${safe} class${safe === 1 ? '' : 'es'}`
-      : '0 classes'
+  const plan = attendancePlan(course)
 
   return (
     <div className={`course-item ${cls}`}>
       <div className="course-item-top">
         <div className="course-item-info">
           <div className="course-item-code">
-            {course.code} · Slot {course.slot}{course.credit > 0 ? ` · ${Number.isInteger(course.credit) ? course.credit.toFixed(0) : course.credit} credit${course.credit === 1 ? '' : 's'}` : ''}
+            {course.code}{course.slot && ` · Slot ${course.slot}`}{course.credit > 0 ? ` · ${Number.isInteger(course.credit) ? course.credit.toFixed(0) : course.credit} credit${course.credit === 1 ? '' : 's'}` : ''}
           </div>
           <div className="course-item-title">{course.title}</div>
           <div className="course-item-faculty">{course.faculty}</div>
@@ -2634,26 +2312,28 @@ function CourseRow({ course }: { course: AttendanceCourse }) {
       <div className="attn-track">
         <div className="attn-fill" style={{ width: `${Math.min(100, course.percent)}%` }} />
       </div>
-      {course.conducted > 0 ? (
+      {plan && (
         <div className="attn-hours-row">
           <span className="attn-hour-chip total">Total {course.conducted}h</span>
-          <span className="attn-hour-chip present">Present {presentHours}h</span>
+          <span className="attn-hour-chip present">Present {course.conducted - course.absent}h</span>
           <span className="attn-hour-chip absent">Absent {course.absent}h</span>
         </div>
-      ) : course.percent > 0 ? (
-        <div className="attn-hours-row">
-          <span className="attn-hour-chip total">Attendance {formatExactNumber(course.percent)}%</span>
-        </div>
-      ) : null}
-      <div className={`attn-guidance-card single ${cls === 'ok' ? 'ok' : 'danger'}`}>
-        <span className="attn-guidance-label">{course.conducted > 0 ? guidanceLabel : 'Class totals unavailable'}</span>
-        {course.conducted > 0 && <span className="attn-guidance-value">{guidanceValue}</span>}
+      )}
+      <div className={`attn-guidance-card single ${plan ? cls : ''}`}>
+        <span className="attn-guidance-label">
+          {!plan ? 'Class totals unavailable' : plan.need ? 'Must attend' : plan.safe ? 'Can miss' : 'At limit'}
+        </span>
+        {plan && <span className="attn-guidance-value">{classCount(plan.need || plan.safe)}</span>}
       </div>
     </div>
   )
 }
 
 // ─── Schedule ──────────────────────────────────────────────────────────────────
+function hasSchedule(day: number, courses: TimetableCourseRef[], slots: TimetableByDay) {
+  return Boolean(slots[day]?.length && courses.some(course => course.slot.trim()))
+}
+
 function ScheduleScreen({ initialDay, timetableCourses, timetableByDay, academicYearLabel, onOpenCalendar }: {
   initialDay: number | null
   timetableCourses: TimetableCourseRef[]
@@ -2663,7 +2343,13 @@ function ScheduleScreen({ initialDay, timetableCourses, timetableByDay, academic
 }) {
   const [manualSelectedDay, setManualSelectedDay] = useState<number | null>(null)
   const selectedDay = manualSelectedDay ?? initialDay ?? 1
-  const classes = groupClasses(getTodayClasses(selectedDay, timetableCourses, timetableByDay))
+  const week = useMemo(() => [1, 2, 3, 4, 5].map(day => ({
+    day,
+    available: hasSchedule(day, timetableCourses, timetableByDay),
+    classes: groupClasses(getTodayClasses(day, timetableCourses, timetableByDay)),
+  })), [timetableCourses, timetableByDay])
+  const selected = week[selectedDay - 1] ?? week[0]!
+  const classes = selected.classes
   const now = useClock()
   const [expandedKey, setExpandedKey] = useState<string | null>(null)
 
@@ -2688,8 +2374,7 @@ function ScheduleScreen({ initialDay, timetableCourses, timetableByDay, academic
       </div>
 
       <div className="tt-week-grid" role="grid" aria-label="Week timetable">
-        {[1, 2, 3, 4, 5].map(d => {
-          const dayClasses = groupClasses(getTodayClasses(d, timetableCourses, timetableByDay))
+        {week.map(({ day: d, available, classes: dayClasses }) => {
           const isToday = initialDay !== null && d === initialDay
           return (
             <div key={d} role="gridcell" className={`tt-week-day${isToday ? " today" : ""}`}>
@@ -2704,7 +2389,7 @@ function ScheduleScreen({ initialDay, timetableCourses, timetableByDay, academic
               </button>
               <div className="tt-week-classes">
                 {dayClasses.length === 0 && (
-                  <span className="tt-week-empty">No classes</span>
+                  <span className="tt-week-empty">{available ? 'No classes' : 'Unavailable'}</span>
                 )}
                 {dayClasses.map(cls => (
                   <div key={`${cls.course.code}|${cls.course.type}|${cls.period}`} className="tt-week-class">
@@ -2722,7 +2407,7 @@ function ScheduleScreen({ initialDay, timetableCourses, timetableByDay, academic
       {classes.length === 0 ? (
         <div className="empty-state" style={{ margin: "0 16px" }}>
           <div className="empty-icon"><Icons.Calendar /></div>
-          No classes on Day {selectedDay}
+          {selected.available ? `No classes on Day ${selectedDay}` : 'Timetable unavailable'}
         </div>
       ) : (
         <div className="tt-list">
@@ -2879,7 +2564,7 @@ function ProfileScreen({
             <span className="card-row-val">connected{portalSyncedAt ? ` · synced ${portalSyncedAt}` : ''}</span>
           ) : (
             <button type="button" className="source-retry-btn" onClick={onOpenPortal}>
-              Connect
+              Open
             </button>
           )}
         </div>
@@ -3700,6 +3385,7 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
 }) {
   const [password, setPassword] = useState('')
   const [captchaText, setCaptchaText] = useState('')
+  const [googleOnly, setGoogleOnly] = useState(() => Date.now() >= googleOnlyFrom)
   const [manualCaptcha, setManualCaptcha] = useState(false)
   const [challenge, setChallenge] = useState<PortalCaptcha | null>(null)
   const [connected, setConnected] = useState<boolean>(() => getPortalToken() !== null)
@@ -3710,16 +3396,30 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
   const [telemetryTracker] = useState(() => createTelemetryTracker())
 
   useEffect(() => {
+    if (googleOnly || connected) return
     const detach = attachTelemetryListeners(telemetryTracker)
-    return detach
-  }, [telemetryTracker])
+    const timer = window.setTimeout(() => {
+      setGoogleOnly(true)
+      setPassword('')
+      setChallenge(null)
+      setCaptchaText('')
+      setError('')
+    }, Math.max(0, googleOnlyFrom - Date.now()))
+    return () => { detach(); clearTimeout(timer) }
+  }, [telemetryTracker, googleOnly, connected])
 
   const fail = useCallback((err: unknown) => {
     const msg = err instanceof Error ? err.message : 'Portal request failed'
-    setError(msg)
+    if (msg.includes('portal_session_changed')) return
+    if (msg.includes('portal_google_required')) {
+      setGoogleOnly(true)
+      setPassword('')
+      return
+    }
+    setError(msg.replace(' [portal_session_expired]', ''))
     if (msg.includes('portal_session_expired')) {
       setConnected(false)
-      clearPortalToken()
+      setDetails({})
       onDisconnected()
     }
   }, [onDisconnected])
@@ -3728,7 +3428,7 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
   // portal session, so this is a once-per-session step, not a per-sync step.
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!netId || !password || busy) return
+    if (!netId || !password || busy || googleOnly) return
     setBusy(true)
     setError('')
     try {
@@ -3751,6 +3451,7 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
       setPassword('')
       setChallenge(null)
       setCaptchaText('')
+      setManualCaptcha(false)
       setConnected(true)
     } catch (err) {
       fail(err)
@@ -3762,11 +3463,11 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
     }
   }
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (startup: PortalSnapshot | null = null) => {
     setBusy(true)
     setError('')
     try {
-      const next = await fetchPortalSnapshot()
+      const next = await openPortalReports(startup)
       onSnapshot(next)
       const reports = [next.attendance, next.marks, next.grades, next.courseStatus, next.calendar, next.examSlots]
       if (reports.some((report) => report.state === 'failed')) {
@@ -3779,9 +3480,13 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
     }
   }, [onSnapshot, fail])
 
+  // A startup result arriving mid-read must not trigger a second refresh.
+  const loadOnConnect = useEffectEvent(() => {
+    if (!snapshot || snapshot.grades.reason === 'not_requested') void refreshAll(snapshot)
+  })
   useEffect(() => {
-    if (connected) void refreshAll()
-  }, [connected, refreshAll])
+    if (connected) loadOnConnect()
+  }, [connected])
 
   const toggleDetails = async (code: string, subjectId: string | undefined) => {
     if (details[code]) {
@@ -3825,26 +3530,33 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
 
   return (
     <>
-      <DesktopPageHeader title="Student Portal" subtitle={connected ? 'Connected' : 'CAPTCHA sign-in'} />
-      {!connected ? (
+      <DesktopPageHeader title="Student Portal" subtitle={connected ? 'Connected' : 'eVarsity'} />
+      {!connected && (
+        <div className="portal-access">
+          <strong>Student Portal · eVarsity</strong>
+          <p>{googleOnly ? 'Use your SRMIST Google account on the official portal.' : 'From 15 December 2026, eVarsity will require your SRMIST Google account.'} Signing in there won’t connect Arch. Academia syncs separately.</p>
+          <a href={portalUrl} target="_blank" rel="noopener noreferrer">Open Student Portal ↗</a>
+          <PortalPlanner />
+        </div>
+      )}
+      {!connected && !googleOnly ? (
         <form className="card-group portal-connect-form" onSubmit={(e) => { void handleSubmit(e) }}>
           <div className="section-header"><span className="section-title">Connect Student Portal</span></div>
           {error && <div className="profile-alert-note">{error}</div>}
           <p className="portal-hint">
-            The official source for attendance, marks, grades and the academic calendar. Your NetID is <strong>{netId || '—'}</strong> —
-            enter your Portal password. Verification runs automatically. Your password is never stored.
+            NetID <strong>{netId || '—'}</strong> · Use your Portal password only. Never enter a Google password here.
           </p>
           <label className="portal-password-field">Portal password
-            <input type="password" aria-label="Student Portal password" value={password} onChange={event => setPassword(event.target.value)} required autoComplete="current-password" disabled={busy} />
+            <input type="password" aria-label="Student Portal password" value={password} onChange={event => setPassword(event.target.value)} required autoComplete="current-password" disabled={busy || manualCaptcha} />
           </label>
           <div className="btn-row">
-            <button type="submit" className="source-retry-btn" disabled={busy || !netId}>
+            <button type="submit" className="source-retry-btn" disabled={busy || !netId || manualCaptcha}>
               {busy ? 'Connecting securely…' : 'Connect & sync'}
             </button>
           </div>
         </form>
       ) : null}
-      {challenge && manualCaptcha && (
+      {!googleOnly && challenge && manualCaptcha && (
         <form className="card-group" onSubmit={(e) => { void handleSubmit(e) }}>
           <div className="card-row" style={{ justifyContent: 'center' }}>
             <img src={`data:${challenge.mime};base64,${challenge.captchaPng}`} alt="Verification image for manual fallback" style={{ borderRadius: 8 }} />
@@ -3883,7 +3595,7 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
                   <span className="report-line-key">{c.code}</span>
                   <span className="report-line-title">{c.title}</span>
                   <span className="report-line-val">
-                    {c.attendedHours.raw}/{c.maxHours.raw} hrs · <strong>{c.percent.raw}%</strong>
+                    {c.attendedHours.raw}/{c.maxHours.raw} hrs · <strong>{c.percent.numeric !== null ? c.percent.raw + '%' : c.percent.raw || '—'}</strong>
                   </span>
                 </div>
               ))}
@@ -4021,7 +3733,6 @@ function PortalScreen({ onSnapshot, snapshot, onDisconnected, netId }: {
           </div>
         </>
       )}
-      <div className="profile-alert-note">Official portal data. Sessions expire independently of Academia.</div>
       <div className="page-spacer" />
     </>
   )
@@ -4057,38 +3768,12 @@ function CookingScreen({ onBack }: { onBack: () => void }) {
         <Icons.ChevronLeft />
         Profile
       </button>
-      <div className="cooking-grainient-bg" aria-hidden="true">
-        <Grainient
-          color1="#FF9FFC"
-          color2="#5227FF"
-          color3="#B19EEF"
-          timeSpeed={0.25}
-          colorBalance={0}
-          warpStrength={1}
-          warpFrequency={5}
-          warpSpeed={2}
-          warpAmplitude={50}
-          blendAngle={0}
-          blendSoftness={0.05}
-          rotationAmount={500}
-          noiseScale={2}
-          grainAmount={0.1}
-          grainScale={2}
-          grainAnimated={false}
-          contrast={1.5}
-          gamma={1}
-          saturation={1}
-          centerX={0}
-          centerY={0}
-          zoom={0.9}
-        />
-      </div>
+      <div className="cooking-grainient-bg" aria-hidden="true" />
       <div className="cooking-grainient-vignette" aria-hidden="true" />
       <div className="cooking-scroll">
         <div className="cooking-hero">
           <div className="cooking-hero-kicker">Arch Release Notes</div>
-          <div className="cooking-hero-title">What changed, quickly.</div>
-          <div className="cooking-subtitle">Concise updates optimized for mobile scanning.</div>
+          <div className="cooking-hero-title">What’s new</div>
         </div>
 
         <div className="cooking-list">
@@ -4167,6 +3852,7 @@ export default function App() {
   }, [bootCache])
   const [loggedIn, setLoggedIn] = useState(() => !!getSessionToken())
   const [loggedEmail, setLoggedEmail] = useState(() => bootEmail)
+  const recoveryAttempted = useRef(false)
   // Cold-boot silent re-login: if the user previously opted in and we still
   // have an encrypted password vault on disk, attempt to restore the session
   // before showing the login screen. This is what makes the app feel "always
@@ -4182,6 +3868,7 @@ export default function App() {
         const ok = await tryAutoRelogin()
         if (cancelled) return
         if (ok) {
+          recoveryAttempted.current = true
           // Mirror what LoginScreen.onSuccess does at minimum: flip loggedIn
           // and let the existing post-login effects rehydrate caches.
           const email = loadSessionSnapshot()?.email ?? loggedEmail
@@ -4275,9 +3962,16 @@ export default function App() {
   })
   const pollRef = useRef<number | null>(null)
   const mainRef = useRef<HTMLElement>(null)
-  const pollInFlightRef = useRef(false)
   const dayOrderRef = useRef<number | null>(dayOrder)
   const dayOrderSyncedAtRef = useRef(0)
+  const dayRequest = useRef(0)
+  const manualDay = useRef('')
+  function chooseDay(day: number | null) {
+    dayRequest.current++
+    manualDay.current = day == null ? '' : todayIsoDate()
+    dayOrderRef.current = day
+    setDayOrder(day)
+  }
   const attendanceSnapshotRef = useRef<AttendanceSnapshot | null>(null)
   const loggedEmailRef = useRef(loggedEmail)
   const studentRef = useRef(student)
@@ -4297,13 +3991,9 @@ export default function App() {
     if (!loggedIn || !mainRef.current) return
     const content = mainRef.current
     content.scrollTo({ top: 0 })
-    const media = gsap.matchMedia()
-    media.add('(prefers-reduced-motion: no-preference)', () => {
-      gsap.fromTo(content, { opacity: 0.8, y: 8 }, {
-        opacity: 1, y: 0, duration: 0.28, ease: 'power2.out', clearProps: 'opacity,transform',
-      })
-    })
-    return () => media.revert()
+    if (!content.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const entrance = content.animate([{ opacity: .85 }, { opacity: 1 }], { duration: 130 })
+    return () => entrance.cancel()
   }, [screen, loggedIn])
 
   useEffect(() => {
@@ -4455,9 +4145,11 @@ export default function App() {
     setPortalSnapshot(snapshot)
     const portalCourses = portalAttendanceToCourses(snapshot.attendance.data, courseSlotOverridesRef.current)
     if (portalCourses.length > 0) {
+      setAttendanceParserStatus('ok')
+      setAttendanceParserHint('')
+      setFirstLoadPending(false)
       setAttendance(portalCourses)
-      setSourceState('data')
-      setSourceMessage('')
+      setSourceState(prev => prev === 'auth_failure' ? prev : 'data')
     }
     const portalMarks = portalMarksToInternalMarks(snapshot.marks.data ?? [])
     if (portalMarks.length > 0) {
@@ -4478,8 +4170,8 @@ export default function App() {
   useEffect(() => {
     if (!loggedIn || !loggedEmail || !getPortalToken()) return
     let cancelled = false
-    fetchPortalSnapshot().then(snapshot => {
-      if (!cancelled) applyPortalSnapshot(snapshot)
+    fetchPortalSnapshot(['attendance', 'marks', 'calendar']).then(snapshot => {
+      if (!cancelled && !portalSnapshotRef.current) applyPortalSnapshot(snapshot)
     }).catch(error => {
       if (!cancelled && String(error).includes('portal_session_expired')) clearPortalSnapshot()
     })
@@ -4662,10 +4354,12 @@ export default function App() {
 
   const hydrateProfile = useCallback(async () => {
     if (!loggedIn) return
+    const token = getSessionToken()
     const [ttResult, addrResult] = await Promise.allSettled([
       fetchTimetableProfileAndCredits(),
       fetchProfilePatch(),
     ])
+    if (getSessionToken() !== token) return
     if (ttResult.status === 'fulfilled') {
       setCourseCredits(ttResult.value.creditsByCode)
       setCourseSlotOverrides(normalizeCourseSlotOverrides(ttResult.value.slotByCourseKey))
@@ -4695,7 +4389,7 @@ export default function App() {
   // Fetch a protected photo for this session; release its blob URL on reset.
   useEffect(() => {
     if (!loggedIn) return
-    if (profilePhotoUrl) return
+    if (screen !== 'profile' || profilePhotoUrl) return
     let disposed = false
     fetchStudentPhotoUrl().then((url) => {
       if (disposed) { if (url) URL.revokeObjectURL(url); return }
@@ -4705,12 +4399,7 @@ export default function App() {
       // /profile/client/.../file). Silently fall back to initials avatar.
     })
     return () => { disposed = true }
-  }, [loggedIn, profilePhotoUrl])
-
-  useEffect(() => {
-    if (!loggedIn || screen !== 'profile') return
-    hydrateProfile().catch(() => {})
-  }, [loggedIn, screen, hydrateProfile])
+  }, [loggedIn, screen, profilePhotoUrl])
 
   const clearPollTimer = useCallback(() => {
     if (pollRef.current !== null) {
@@ -4755,30 +4444,22 @@ export default function App() {
     setLoggedIn(false)
     setScreen('home')
     setDayOrder(null)
+    manualDay.current = ''
     dayOrderRef.current = null
     dayOrderSyncedAtRef.current = 0
     attendanceSnapshotRef.current = null
     pushAutoEnrollAttemptedRef.current = false
-    pollInFlightRef.current = false
+    recoveryAttempted.current = false
     clearPollTimer()
   }, [clearPollTimer, setDayOrder])
 
-  // Silent re-auth before tearing down the session. Returns true when a fresh
-  // token is acquired and the caller should retry the failing request; false
-  // means the user must re-enter credentials.
-  const handleSessionExpired = useCallback(async (): Promise<boolean> => {
-    try {
-      const ok = await tryAutoRelogin()
-      if (ok) {
-        console.info('[session] Auto re-login succeeded')
-        return true
-      }
-    } catch (err) {
-      console.warn('[session] Auto re-login threw', err)
-    }
-    logoutUser().catch(() => {})
+  // An explicit reconnect returns to the Academia form. Keep the separate
+  // eVarsity session scoped to its owner.
+  const handleSignInAgain = useCallback(() => {
+    clearCredentials()
+    setAutoReloginOptIn(false)
+    void logoutUser()
     resetUserSessionState()
-    return false
   }, [resetUserSessionState])
 
   useEffect(() => {
@@ -4790,35 +4471,21 @@ export default function App() {
     let disposed = false
     let timer: number | null = null
 
+    let pending = false
     const run = async () => {
+      if (pending || disposed) return
+      pending = true
       try {
         const count = await fetchNotificationCount()
         if (disposed) return
         const safe = Number.isFinite(count) ? Math.max(0, Math.min(99, Math.floor(count))) : 0
         setNotificationCount(safe)
       } catch (err) {
-        const msg = (err as Error).message ?? ''
-        if (msg.includes('Session expired') || msg.includes('Not authenticated')) {
-          // Silent recovery only — background badge counts never log out.
-          let recovered = false
-          try {
-            recovered = await tryAutoRelogin()
-          } catch {
-            recovered = false
-          }
-          if (recovered) {
-            // Token refreshed; reschedule a poll immediately.
-            if (!disposed) {
-              const delay = 1500
-              timer = window.setTimeout(() => { void run() }, delay)
-            }
-            return
-          }
-          disposed = true
-          return
+        if (!disposed && classifySourceError(err).state !== 'auth_failure') {
+          console.warn('[notification] Count refresh failed', err)
         }
-        console.warn('[notification] Count refresh failed', err)
       } finally {
+        pending = false
         if (!disposed) {
           const delay = document.hidden ? 3 * 60 * 1000 : 90 * 1000
           timer = window.setTimeout(() => { void run() }, delay)
@@ -4844,7 +4511,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', wake)
       window.removeEventListener('focus', wake)
     }
-  }, [loggedIn, resetUserSessionState, handleSessionExpired])
+  }, [loggedIn])
 
   useEffect(() => {
     if (!loggedIn || !showAdminMetrics || screen !== 'profile') {
@@ -4864,16 +4531,10 @@ export default function App() {
       .then((metrics) => {
         if (disposed) return
         setAdminMetrics(metrics)
-      })      .catch((err) => {
+      })
+      .catch((err) => {
         if (disposed) return
         const msg = (err as Error).message ?? ''
-        if (msg.includes('Session expired') || msg.includes('Not authenticated')) {
-          // Never bounce to login from a background fetch — the attendance
-          // failure card owns the visible auth state and the explicit action.
-          void tryAutoRelogin().catch(() => false)
-          disposed = true
-          return
-        }
         setAdminMetricsError(msg || 'Failed to load admin metrics')
       })
       .finally(() => {
@@ -4883,20 +4544,21 @@ export default function App() {
     return () => {
       disposed = true
     }
-  }, [loggedIn, showAdminMetrics, screen, resetUserSessionState, handleSessionExpired])
+  }, [loggedIn, showAdminMetrics, screen])
 
-  // Contributor reputation (local API) + admin overview, loaded with metrics.
+  // The profile owns reputation and administration reads.
   useEffect(() => {
     if (!loggedIn) {
       setReputation(null)
       setAdminOverview(null)
       return
     }
+    if (screen !== 'profile') return
     let disposed = false
     fetchMyReputation()
       .then((r) => { if (!disposed) setReputation(r) })
       .catch(() => { if (!disposed) setReputation(null) })
-    if (showAdminMetrics && screen === 'profile') {
+    if (showAdminMetrics) {
       fetchAdminOverview()
         .then((o) => { if (!disposed) setAdminOverview(o) })
         .catch(() => { if (!disposed) setAdminOverview(null) })
@@ -4938,47 +4600,56 @@ export default function App() {
 
     if (shouldFetchDayOrder) dayOrderSyncedAtRef.current = nowTs
 
-    const dayOrderPromise = shouldFetchDayOrder
-      ? fetchCurrentDayOrder().catch((err) => {
-        console.warn('[attendance] Day order refresh failed', err)
-        return dayOrderRef.current
-      })
-      : Promise.resolve(dayOrderRef.current)
-
-    setSourceState((prev) => (isSourceFailure(prev) ? prev : 'loading'))
-    // The day order lives on the WELCOME page, not the attendance page. Read it
-    // independently so an attendance 403 (or any single-source failure) cannot
-    // discard a day order that SRM already gave us.
-    const attendancePromise = fetchAttendance()
-    attendancePromise.catch(() => { /* handled below; prevents unhandled rejection */ })
-    const dayOrderResult = await dayOrderPromise
-    const nextDayOrder = typeof dayOrderResult === 'number' && Number.isFinite(dayOrderResult) ? dayOrderResult : null
-    if (dayOrderRef.current !== nextDayOrder) {
-      dayOrderRef.current = nextDayOrder
-      setDayOrder(nextDayOrder)
+    const owner = getSessionToken()
+    if (shouldFetchDayOrder) {
+      const date = todayIsoDate()
+      const request = ++dayRequest.current
+      void fetchCurrentDayOrder().then(day => {
+        if (owner !== getSessionToken() || request !== dayRequest.current || date !== todayIsoDate()) return
+        const official = dayOrderForDate(portalSnapshotRef.current, date)
+        if (official === null && manualDay.current === date) return
+        const next = official ?? day
+        if (dayOrderRef.current !== next) {
+          dayOrderRef.current = next
+          setDayOrder(next)
+        }
+      }).catch(err => console.warn('[attendance] Day order refresh failed', err))
     }
 
+    setSourceState(prev => isSourceFailure(prev) ? prev : 'loading')
+    const hasPortalAttendance = () => portalAttendanceToCourses(
+      portalSnapshotRef.current?.attendance.data ?? null, courseSlotOverridesRef.current,
+    ).length > 0
     let res: Awaited<ReturnType<typeof fetchAttendance>>
     try {
-      res = await attendancePromise
+      res = await fetchAttendance()
     } catch (err) {
+      if (owner !== getSessionToken()) throw err
       const failure = classifySourceError(err)
+      if (failure.state !== 'auth_failure' && hasPortalAttendance()) {
+        setSourceState('data')
+        setFirstLoadPending(false)
+        throw err
+      }
       setSourceState(failure.state)
       setSourceMessage(failure.message)
       setFirstLoadPending(false)
       throw err
     }
+    if (owner !== getSessionToken()) throw new Error('Academia account changed')
+    recoveryAttempted.current = false
     setFirstLoadPending(false)
-    setAttendanceParserStatus(res.parserStatus === 'structure_mismatch' ? 'structure_mismatch' : 'ok')
-    setAttendanceParserHint(res.hint ?? '')
+    const portalHasRows = hasPortalAttendance()
+    setAttendanceParserStatus(!portalHasRows && res.parserStatus === 'structure_mismatch' ? 'structure_mismatch' : 'ok')
+    setAttendanceParserHint(portalHasRows ? '' : res.hint ?? '')
 
     const nextStudent = mergeStudent(studentRef.current, res.student)
     const nextAttendance = applyCourseSlotOverrides(
       applyCreditsToAttendance(res.attendance, creditsRef.current),
       courseSlotOverridesRef.current,
     )
-    if (portalSnapshotRef.current?.attendance.state !== 'data') setAttendance(nextAttendance)
-    if (portalSnapshotRef.current?.marks.state !== 'data') setMarks(res.marks)
+    if (!portalHasRows) setAttendance(nextAttendance)
+    if (!portalMarksToInternalMarks(portalSnapshotRef.current?.marks.data ?? []).length) setMarks(res.marks)
     setStudent(nextStudent)
     refreshSessionSnapshot()
 
@@ -4998,51 +4669,49 @@ export default function App() {
     }
 
     setLastUpdated(new Date())
-    setSourceState(nextAttendance.length > 0 ? 'data' : 'empty')
+    setSourceState(portalHasRows || nextAttendance.length > 0 ? 'data' : 'empty')
     setSourceMessage('')
-    return { dayOrder: nextDayOrder, attendance: nextAttendance }
+    return { dayOrder: dayOrderRef.current, attendance: nextAttendance }
   }, [sendAttendanceUpdateNotifications, setDayOrder])
+
+  // Read the latest schedule without restarting the poll after every response.
+  const nextPollDelay = useEffectEvent((day: number | null) =>
+    getAdaptiveAttendancePollIntervalMs(day, timetableCourses, timetableByDay))
 
   // Attendance polling: fast only during active class windows, relaxed otherwise.
   useEffect(() => {
     if (!loggedIn) return
     let disposed = false
+    let inFlight = false
 
     const runPoll = async () => {
-      if (disposed || pollInFlightRef.current) return
-      pollInFlightRef.current = true
+      if (disposed || inFlight) return
+      inFlight = true
+      const owner = getSessionToken()
       try {
         const synced = await syncAttendanceState({ notifyOnChange: true })
         if (disposed) return
-        const nextDelay = getAdaptiveAttendancePollIntervalMs(synced.dayOrder, timetableCourses, timetableByDay)
+        const nextDelay = nextPollDelay(synced.dayOrder)
         pollRef.current = window.setTimeout(() => { void runPoll() }, nextDelay)
       } catch (err) {
-        const msg = (err as Error).message ?? ''
-        if (msg.includes('Session expired') || msg.includes('Not authenticated')) {
-          // Silent recovery only (vault). Never bounce the user to the login
-          // screen from a background poll — the failure card owns the visible
-          // auth_failure state and the explicit "Sign in again" action.
-          let recovered = false
-          try {
-            recovered = await tryAutoRelogin()
-          } catch {
-            recovered = false
+        if (disposed) return
+        if (owner !== getSessionToken()) return
+        if (classifySourceError(err).state === 'auth_failure') {
+          // A successful login followed by another 401 must not loop. Only a
+          // successful attendance read or explicit sign-in rearms recovery.
+          if (recoveryAttempted.current) return
+          recoveryAttempted.current = true
+          if (await tryAutoRelogin(loggedEmailRef.current) && !disposed) {
+            void hydrateProfile()
+            pollRef.current = window.setTimeout(() => { void runPoll() }, 0)
           }
-          if (recovered) {
-            // Retry the poll cycle on the fresh token.
-            pollRef.current = window.setTimeout(() => { void runPoll() }, 1200)
-            return
-          }
-          // syncAttendanceState already recorded the auth_failure state; stop
-          // polling and let the failure card offer "Sign in again".
-          disposed = true
           return
         }
         console.warn('[attendance] Adaptive poll failed', err)
         const retryDelay = isOffline ? 3 * 60 * 1000 : 90 * 1000
         pollRef.current = window.setTimeout(() => { void runPoll() }, retryDelay)
       } finally {
-        pollInFlightRef.current = false
+        inFlight = false
       }
     }
 
@@ -5061,7 +4730,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', wakePoll)
       window.removeEventListener('focus', wakePoll)
     }
-  }, [loggedIn, isOffline, syncAttendanceState, clearPollTimer, resetUserSessionState, handleSessionExpired, timetableByDay, timetableCourses])
+  }, [loggedIn, isOffline, syncAttendanceState, clearPollTimer, hydrateProfile])
 
   // Academic planner calendar — fetch on demand when screen opens
   useEffect(() => {
@@ -5076,34 +4745,12 @@ export default function App() {
     return () => { disposed = true }
   }, [screen, loggedIn])
 
-  const handleSignInAgain = useCallback(() => {
-    // Explicit user action from a failure card: try a silent recovery first
-    // (vault), otherwise tear down the dead session and land on login.
-    // The password is not vaulted, so only the user can re-authenticate.
-    void handleSessionExpired()
-  }, [handleSessionExpired])
-
   async function handleRefresh() {
     setRefreshing(true)
     try {
       await syncAttendanceState({ forceDayOrderFetch: true, notifyOnChange: true })
-    } catch (err) {
-      const msg = (err as Error).message ?? ''
-      if (msg.includes('Session expired') || msg.includes('Not authenticated')) {
-        // Silent recovery only; the failure card owns the visible state and
-        // the explicit "Sign in again" action (no surprise logouts).
-        let recovered = false
-        try {
-          recovered = await tryAutoRelogin()
-        } catch {
-          recovered = false
-        }
-        if (recovered) {
-          try {
-            await syncAttendanceState({ forceDayOrderFetch: true, notifyOnChange: true })
-          } catch { /* will surface in next poll */ }
-        }
-      }
+    } catch {
+      // syncAttendanceState already exposes a retry or sign-in action.
     } finally {
       setRefreshing(false)
     }
@@ -5180,10 +4827,10 @@ export default function App() {
       setCalendarError('')
       dayOrderSyncedAtRef.current = 0
       attendanceSnapshotRef.current = null
-      pollInFlightRef.current = false
+      recoveryAttempted.current = false
       setSourceState('idle')
       setSourceMessage('')
-      setFirstLoadPending(attendance.length === 0)
+      setFirstLoadPending(!cache?.attendance.length)
       setLoggedEmail(email)
       setPortalIdentity(email)
       setLoggedIn(true)
@@ -5366,7 +5013,7 @@ export default function App() {
             refreshing={refreshing}
             onRefresh={handleRefresh}
             dayOrder={dayOrder}
-            onDayOrderChange={setDayOrder}
+            onDayOrderChange={chooseDay}
             lastUpdated={lastUpdated}
             dataLoading={loggedIn && firstLoadPending && attendance.length === 0}
             sourceState={sourceState}
@@ -5406,7 +5053,7 @@ export default function App() {
             events={calendarEvents}
             loading={calendarLoading}
             error={calendarError}
-            onDayOrderSync={setDayOrder}
+            onDayOrderSync={chooseDay}
           />
         )}
         {screen === "marks" && <MarksScreen attendance={attendance} marks={marks} />}
@@ -5449,7 +5096,7 @@ export default function App() {
         )}
       </main>
       {portalDialogOpen && (
-        <ModalSheet label="Connect Student Portal" onClose={() => setPortalDialogOpen(false)}>
+        <ModalSheet label="Student Portal" onClose={() => setPortalDialogOpen(false)}>
           <div className="sheet-panel portal-connect-dialog">
             <div className="portal-dialog-heading"><h2>Student Portal</h2><button type="button" aria-label="Close Portal dialog" onClick={() => setPortalDialogOpen(false)}>×</button></div>
             <PortalScreen onSnapshot={applyPortalSnapshot} snapshot={portalSnapshot} onDisconnected={clearPortalSnapshot} netId={loggedEmail.split('@')[0] ?? ''} />

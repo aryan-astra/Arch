@@ -44,7 +44,8 @@ The legacy flow is functional but high-friction on mobile. Arch reduces that fri
 
 | Area | What you get |
 |---|---|
-| Authentication | Real login flow through backend proxy (`/auth/*`) and protected upstream proxy (`/proxy/*`) |
+| Academia | Separate session through the backend (`/auth/*` and `/proxy/*`) |
+| eVarsity | Official portal link and a local attendance planner available before sign-in |
 | Attendance | Live aggregates, subject-level status, leave-planning/prediction helpers |
 | Timetable | Day-order aware schedule + batch-safe fallback logic |
 | Marks | Compact trend visuals and per-course progress |
@@ -53,6 +54,12 @@ The legacy flow is functional but high-friction on mobile. Arch reduces that fri
 | Theme system | Dark-first polished UI with multiple theme tones |
 
 ---
+
+## Student Portal transition
+
+[SRMIST's Student Portal notice](https://sp.srmist.edu.in/srmiststudentportal/students/loginManager/youLogin.jsp) announces Google-only sign-in for eVarsity Web from 15 December 2026. Arch uses midnight India time as its cutoff. The frontend and Express both read [the same configuration](src/data/portal-access.json). Include this file in the backend deployment. From the cutoff both Portal password endpoints return HTTP 410 with `portal_google_required`. Already issued sessions work only while the portal accepts them.
+
+Open eVarsity in the browser with your SRMIST Google account. Arch does not receive the Google session. Academia is a separate source. To plan without either session, select **Plan offline** and enter attended/total hours such as `17/25` or paste the six attendance columns from Code through Total Percentage. The planner uses memory only.
 
 ## Screenshots
 
@@ -89,8 +96,7 @@ Browser (React + Vite PWA)
 - **React 19**
 - **TypeScript 5.9**
 - **Vite 7**
-- **Framer Motion** for interaction polish
-- **Recharts** for graph rendering
+- Local SVG charts, navigation icons, student pass and CSS interactions
 - **vite-plugin-pwa** for service worker + manifest integration
 
 ### Backend
@@ -109,7 +115,7 @@ Browser (React + Vite PWA)
 ### Install
 
 ```bash
-npm install
+npm ci
 ```
 
 ### Run
@@ -131,8 +137,11 @@ npm run dev:server
 npm run lint
 npm test
 npm run build
+npm run test:ui
 npm run preview
 ```
+
+The UI smoke test uses the production build and Playwright Chromium. Use the browser from `npx playwright install chromium` or set `ARCH_CHROMIUM` to a compatible executable. Student data and sign-in responses are synthetic. The offline test uses a temporary loopback server.
 
 ---
 

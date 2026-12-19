@@ -1,11 +1,7 @@
-import { AnimatePresence, motion } from "framer-motion"
-import { useReducedMotion } from '../lib/useReducedMotion'
-import type { LucideIcon } from "lucide-react"
-
 export interface NavTabItem {
   key: string
   title: string
-  icon: LucideIcon
+  icon: React.ComponentType<{ size?: number; strokeWidth?: number }>
   badgeCount?: number
 }
 
@@ -25,11 +21,7 @@ interface ExpandableNavProps {
   onTabDragEnd?: (key: string, event: React.DragEvent<HTMLButtonElement>) => void
 }
 
-const transition = { delay: 0.05, type: "spring" as const, bounce: 0, duration: 0.5 }
-
 export function ExpandableNav({ tabs, activeKey, onSelect, trailing, onDockDragOver, onTabDragOver, onDockDrop, dockDropActive = false, dockPlaceholderIndex = null, draggableTabKeys = [], onTabDragStart, onTabDragEnd }: ExpandableNavProps) {
-  const reducedMotion = useReducedMotion()
-  const tabTransition = reducedMotion ? { duration: 0 } : transition
   return (
     <nav className="expandable-nav" role="navigation" aria-label="Main navigation">
       <div
@@ -47,22 +39,12 @@ export function ExpandableNav({ tabs, activeKey, onSelect, trailing, onDockDragO
           return (
             <div key={tab.key} className="expandable-nav-item-wrap">
               {dockPlaceholderIndex === index ? <span className="expandable-nav-drop-placeholder" aria-hidden="true" /> : null}
-              <motion.button
+              <button
                 onClick={() => onSelect(tab.key)}
                 draggable={isDraggable}
-                onDragStart={isDraggable ? (event) => {
-                  if ('dataTransfer' in event) onTabDragStart?.(tab.key, event as unknown as React.DragEvent<HTMLButtonElement>)
-                } : undefined}
-                onDragOver={isDraggable ? (event) => onTabDragOver?.(tab.key, event) : undefined}
-                onDragEnd={isDraggable ? (event) => {
-                  if ('dataTransfer' in event) onTabDragEnd?.(tab.key, event as unknown as React.DragEvent<HTMLButtonElement>)
-                } : undefined}
-                animate={{
-                  gap: isSelected ? 6 : 0,
-                  paddingLeft: isSelected ? 16 : 10,
-                  paddingRight: isSelected ? (showBadge ? 22 : 16) : (showBadge ? 14 : 10),
-                }}
-                transition={tabTransition}
+                onDragStart={isDraggable ? event => onTabDragStart?.(tab.key, event) : undefined}
+                onDragOver={isDraggable ? event => onTabDragOver?.(tab.key, event) : undefined}
+                onDragEnd={isDraggable ? event => onTabDragEnd?.(tab.key, event) : undefined}
                 className={`expandable-nav-btn${isSelected ? " active" : ""}${showBadge ? " has-badge" : ""}${isDraggable ? " is-draggable" : ""}`}
                 aria-label={tab.title}
                 aria-current={isSelected ? "page" : undefined}
@@ -73,21 +55,8 @@ export function ExpandableNav({ tabs, activeKey, onSelect, trailing, onDockDragO
                     {badgeLabel}
                   </span>
                 )}
-                <AnimatePresence initial={false}>
-                  {isSelected && (
-                    <motion.span
-                      key="label"
-                      initial={{ width: 0, opacity: 0 }}
-                      animate={{ width: "auto", opacity: 1 }}
-                      exit={{ width: 0, opacity: 0 }}
-                      transition={tabTransition}
-                      className="expandable-nav-label"
-                    >
-                      {tab.title}
-                    </motion.span>
-                  )}
-                </AnimatePresence>
-              </motion.button>
+                <span className="expandable-nav-label">{tab.title}</span>
+              </button>
             </div>
           )
         })}

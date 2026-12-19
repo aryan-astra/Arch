@@ -1,0 +1,107 @@
+.marks-mini-chart-plot {
+  overflow: clip;
+  max-height: 280px;
+}
+
+.marks-plot {
+  position: absolute;
+  inset: 15px 22px 29px 38px;
+  color: #4f7eff;
+  border-left: 1px solid rgb(79 126 255 / 38%);
+  font-size: 10px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+
+.marks-plot svg {
+  position: absolute;
+  overflow: visible;
+}
+
+.marks-plot-tick {
+  position: absolute;
+  width: 100%;
+  border-top: 1px dashed rgb(79 126 255 / 30%);
+  color: #a4abbb;
+}
+
+.marks-plot-tick span {
+  position: absolute;
+  right: calc(100% + 6px);
+  transform: translateY(-50%);
+}
+
+.marks-plot-tick:nth-child(2) {
+  color: #ffaf42;
+  border-color: rgb(255 152 0 / 70%);
+}
+
+.marks-plot-tick:nth-child(3) {
+  border-top-style: solid;
+}
+
+.marks-plot-point {
+  position: absolute;
+  inset-block: 0;
+  transform: translateX(-50%);
+  padding: 0;
+  border-radius: 8px;
+}
+
+.marks-plot-point::before {
+  content: '';
+  position: absolute;
+  inset: -12px 0 -27px;
+}
+
+.marks-plot-guide {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  border-left: 1px dashed rgb(107 160 255 / 52%);
+}
+
+.marks-plot-guide::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 0;
+  transform: translate(-50%, -50%);
+  width: 11px;
+  height: 11px;
+  border: 3px solid currentColor;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 2px 8px rgb(79 126 255 / 50%);
+}
+
+.marks-plot-point[data-active=true] .marks-plot-guide::before {
+  transform: translate(-50%, -50%) scale(1.3);
+  background: #6ba0ff;
+  border-color: white;
+}
+
+.marks-plot-label {
+  position: absolute;
+  inset: auto 2px -21px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  color: #b8becb;
+}
+
+.marks-plot-point:last-child .marks-plot-label {
+  right: calc(50% - 18px);
+  text-align: right;
+}
+
+.marks-mini-chart-plot .marks-tooltip {
+  position: absolute;
+  pointer-events: none;
+  max-width: calc(100% - 12px);
+  overflow-wrap: anywhere;
+}
+
+.marks-mini-chart-plot .marks-tooltip-fail {
+  color: #ff8278;
+}

@@ -1,65 +1,49 @@
 import { describe, expect, it } from 'vitest'
-import {
-  ATTENDANCE_THRESHOLD_PCT,
-  classesMissable,
-  classesToReach,
-  overallAttendance,
-  projectedAfter,
-  riskState,
-} from '../attendance'
-import { exact } from '../exact'
+import { attendancePlan, attnClass, overallPct } from '../attendance'
 
-const input = (conducted: string, absent: string) => ({
-  conducted: exact(conducted),
-  absent: exact(absent),
+const course = (conducted: number, absent: number) => ({
+  conducted, absent, percent: 100 * (conducted - absent) / conducted,
 })
 
-describe('attendance policy', () => {
-  it('threshold is exactly 75 and boundary is compliant', () => {
-    expect(ATTENDANCE_THRESHOLD_PCT).toBe(75)
-    expect(riskState(exact('75'))).toBe('compliant')
-    expect(riskState(exact('75.00'))).toBe('compliant')
-    expect(riskState(exact('74.99'))).toBe('at-risk')
-    expect(riskState(exact('0'))).toBe('at-risk')
-    expect(riskState(exact(''))).toBe('unknown')
+describe('attendance shown on Home and Attendance', () => {
+  it('distinguishes the 75% boundary from missing and failing grades', () => {
+    expect([null, NaN, 0, 74.99, 75, 100].map(attnClass))
+      .toEqual(['unknown', 'unknown', 'danger', 'danger', 'ok', 'ok'])
   })
 
-  it('computes classes needed to reach 75% (30 conducted, 9 absent = 70%)', () => {
-    // attended 21/30 → (0.75*30-21)/0.25 = 6
-    const d = classesToReach(input('30', '9'))
-    expect(d?.calculatedBy).toBe('arch')
-    expect(d?.value).toBe(6)
+  it('weights published percentages by hours and falls back to a mean without hours', () => {
+    expect(overallPct([])).toBeNull()
+    expect(overallPct([course(30, 9), course(10, 0)])).toBe(77.5)
+    expect(overallPct([{ conducted: 0, percent: 60 }, { conducted: 0, percent: 90 }])).toBe(75)
+    expect(overallPct([{ conducted: 3, percent: 66.67 }])).toBeCloseTo(66.67)
   })
 
-  it('computes safe-to-miss while staying ≥75% (40 conducted, 8 absent = 80%)', () => {
-    // floor(32/0.75)-40 = 42-40 = 2
-    const d = classesMissable(input('40', '8'))
-    expect(d?.value).toBe(2)
+  it('uses the same advice before and after planned absences', () => {
+    expect(attendancePlan(course(25, 8), 0, 7)).toMatchObject({ projectedPct: 68, recoveryPct: 75, need: 7, safe: 0 })
+    expect(attendancePlan(course(30, 9), 0, 4)?.recoveryPct).toBeCloseTo(73.529, 2)
+    expect(attendancePlan(course(40, 8))).toMatchObject({ safe: 2, need: 0 })
+    expect(attendancePlan(course(30, 6), 2)).toMatchObject({ projectedPct: 75, safe: 0, need: 0 })
+    expect(attendancePlan(course(30, 6), 3)?.need).toBe(3)
   })
 
-  it('projects attendance after future classes', () => {
-    // 21/30 + attend 4/4 → 25/34 ≈ 73.53 (still at-risk, honestly reported)
-    const d = projectedAfter(input('30', '9'), 4, 4)
-    expect(d?.value).toBeCloseTo(73.529, 2)
-    expect(riskState(exact(String(d?.value)))).toBe('at-risk')
+  it('withholds advice for missing, impossible or contradictory hours', () => {
+    expect(attendancePlan({ conducted: 0, absent: 0, percent: 80 })).toBeNull()
+    expect(attendancePlan(course(10, 11))).toBeNull()
+    expect(attendancePlan({ conducted: 25, absent: 0, percent: 68 })).toBeNull()
+    expect(attendancePlan(course(25, 8), -1)).toBeNull()
+    expect(attendancePlan(course(25, 8), 1, 0.5)).toBeNull()
   })
 
-  it('returns null (never zero) for missing source data', () => {
-    expect(classesToReach(input('', '9'))).toBeNull()
-    expect(classesMissable(input('30', ''))).toBeNull()
-    expect(projectedAfter(input('30', '9'), -1, 0)).toBeNull()
-    expect(projectedAfter(input('30', '9'), 4, 5)).toBeNull()
-  })
-
-  it('weights overall attendance by conducted hours', () => {
-    const { percent } = overallAttendance([input('30', '9'), input('10', '0')])
-    // (21+10)/(30+10) = 77.5
-    expect(percent?.value).toBeCloseTo(77.5, 6)
-  })
-
-  it('reports unavailable (not 0%) when nothing is usable', () => {
-    const { percent, meta } = overallAttendance([input('', '')])
-    expect(percent).toBeNull()
-    expect(meta.status).toBe('unavailable')
+  it('finds the first safe recovery and the last safe absence for every count through 100 hours', () => {
+    for (let total = 1; total <= 100; total++) {
+      for (let present = 0; present <= total; present++) {
+        const { need, safe } = attendancePlan(course(total, total - present))!
+        const meets = (attend: number, miss: number) => (present + attend) / (total + attend + miss) >= 0.75
+        expect(meets(need, 0)).toBe(true)
+        if (need) expect(meets(need - 1, 0)).toBe(false)
+        if (safe) expect(meets(0, safe)).toBe(true)
+        expect(meets(0, safe + 1)).toBe(false)
+      }
+    }
   })
 })

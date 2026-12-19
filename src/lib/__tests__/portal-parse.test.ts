@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { portalAttendanceToCourses, portalMarksToInternalMarks } from '../sync/portalSync'
 import { describe, expect, it } from 'vitest'
 import {
   extractPortalHiddenFields,
@@ -68,11 +69,28 @@ describe('portal parsers (observed shapes)', () => {
     expect(result.courses[1]?.absentHours.raw).toBe('0')
   })
 
+  it('uses attended hours when absences are blank', () => {
+    const report = parsePortalAttendance(ATTENDANCE_HTML.replace('<td>8</td>', '<td></td>'))
+    expect(portalAttendanceToCourses(report, {})[0]).toMatchObject({ conducted: 25, absent: 8, percent: 68 })
+  })
+
+  it('distinguishes missing percentages from published zeroes', () => {
+    const html = ATTENDANCE_HTML.replace('68.00', '—').replace('100.00', '0%')
+    expect(portalAttendanceToCourses(parsePortalAttendance(html), {}).map(c => c.percent)).toEqual([0])
+  })
+
   it('parses monthly present/absent aggregates', () => {
     const result = parsePortalAttendance(ATTENDANCE_HTML)
     expect(result.months).toHaveLength(2)
     expect(result.months[0]).toMatchObject({ monthYear: 'Jul-2026' })
     expect(result.months[0]?.present.raw).toBe('38')
+  })
+
+  it('keeps a real zero without treating unpublished marks as zero', () => {
+    const html = MARKS_HTML.replace('4.00 / 5.00', '— / 5.00').replace('1.50 / 15.00', '0 / 15.00')
+    expect(portalMarksToInternalMarks(parsePortalMarks(html))).toEqual([
+      { courseCode: '99XXX103T', test: 'Total', max: 15, scored: 0 },
+    ])
   })
 
   it('parses marks overview pairs exactly', () => {

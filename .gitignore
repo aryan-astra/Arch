@@ -51,6 +51,9 @@ head-index.css
 
 # Local runtime data (sqlite db, uploads, worker state) — never commit
 data/
+!src/data/
+src/data/*
+!src/data/portal-access.json
 .wrangler/
 
 # Local operational folder (dev supervisor, logs, recon artifacts) — never commit

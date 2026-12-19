@@ -3,7 +3,10 @@
 /**
  * Student Portal session layer (seamless CAPTCHA auto-entry).
  *
- * Flow:
+ * Password sign-in is only available until SRM's Google-only cutover.
+ * Existing sessions may continue reading reports until they expire.
+ *
+ * Legacy flow:
  *  1. POST /portal/session/start { username } → { attemptId, captchaPng, mime,
  *     captchaText } — Server GETs the login page with a fresh cookie jar,
  *     downloads the captcha image, solves it locally (OCR), and binds the
@@ -22,15 +25,16 @@
  *     POST /portal/inner { subjectId } (mark drill-down)
  *     Responses are raw upstream HTML for the frontend's tested parsers.
  *
- * Expiry: a portal response that looks like the login page means the session
- * died → 401 portal_session_expired so the UI can re-prompt through step 1
- * (every portal login needs a captcha; the next start() re-solves it).
+ * Expiry: a login response or redirect invalidates the portal session.
+ * Google sign-in takes place on SRM's site, outside this server.
  */
 
 const crypto = require('crypto')
+const { googleOnlyFrom, url: LOGIN_PAGE } = require('../../src/data/portal-access.json')
+const GOOGLE_ONLY_FROM = Date.parse(googleOnlyFrom)
+const PORTAL_ORIGIN = new URL(LOGIN_PAGE).origin
 
 const PORTAL_BASE = 'https://sp.srmist.edu.in/srmiststudentportal'
-const LOGIN_PAGE = `${PORTAL_BASE}/students/loginManager/youLogin.jsp`
 const LOGIN_SERVLET = `${PORTAL_BASE}/LoginServlet`
 const HRD_SYSTEM = `${PORTAL_BASE}/students/template/HRDSystem.jsp`
 const INNER_URL = `${PORTAL_BASE}/students/report/studentInternalMarkDetailsInner.jsp`
@@ -181,8 +185,29 @@ function captchaImgUrl(html) {
   return `${PORTAL_BASE}/students/loginManager/${src}`
 }
 
+function redirectTarget(resp) {
+  if (resp.status < 300 || resp.status >= 400) return null
+  const location = resp.headers.get('location')
+  return location ? URL.parse(location, LOGIN_PAGE) : null
+}
+
+function googleSignInPage(html) {
+  // A page may include the Google SDK or an announcement alongside valid
+  // reports. Only treat a redirect or a standalone sign-in prompt as login.
+  return /(?:location(?:\.href)?\s*=|location\.(?:replace|assign)\s*\(|url\s*=|action\s*=)\s*["']?(?:https?:)?\/\/accounts\.google\.com(?:[/?#'"]|$)/i.test(html)
+    || (/sign in with google/i.test(html) && !/<table\b|\bfunShow\s*\(|\bselTemplate\b/i.test(html))
+}
+
+function assertPasswordSignInAvailable(redirect = null, html = '') {
+  if (Date.now() < GOOGLE_ONLY_FROM && redirect?.hostname !== 'accounts.google.com' && !googleSignInPage(html)) return
+  const err = new Error('SRM requires Google sign-in on the official Student Portal.')
+  err.status = 410
+  err.reason = 'portal_google_required'
+  throw err
+}
+
 function looksLikeLoginPage(html) {
-  return /youLogin\.jsp|NetID \(without/i.test(html || '')
+  return /youLogin\.jsp|NetID \(without/i.test(html || '') || googleSignInPage(html)
 }
 
 function looksInvalidCredentials(html) {
@@ -388,6 +413,7 @@ function createPortalLayer(deps = {}) {
   setInterval(sweep, 60 * 1000).unref?.();
 
   async function start(username) {
+    assertPasswordSignInAvailable()
     const clean = String(username || '').trim()
     if (!clean) {
       const err = new Error('Username required')
@@ -400,7 +426,8 @@ function createPortalLayer(deps = {}) {
     // pays the decode/ONNX load inside the same window as the round-trip).
     getOcrEngine()?.catch(() => {})
     const { resp, text } = await fetchText(LOGIN_PAGE, { headers: { 'User-Agent': UA } }, jar)
-    if (resp.status >= 400) {
+    assertPasswordSignInAvailable(redirectTarget(resp))
+    if (resp.status >= 300) {
       const err = new Error(`Portal login page unavailable (HTTP ${resp.status})`)
       err.status = 502
       err.reason = 'portal_unreachable'
@@ -408,6 +435,7 @@ function createPortalLayer(deps = {}) {
     }
     const imgUrl = captchaImgUrl(text)
     if (!imgUrl) {
+      assertPasswordSignInAvailable(null, text)
       const err = new Error('CAPTCHA image not found on portal login page')
       err.status = 502
       err.reason = 'captcha_not_found'
@@ -435,10 +463,12 @@ function createPortalLayer(deps = {}) {
     // the page's own scripts use) and binds its text to this session, so the
     // stored bytes/solve are always the final generation.
     for (let gen = 0; gen < CAPTCHA_MAX_GENERATIONS; gen++) {
+      assertPasswordSignInAvailable()
       const genUrl = gen === 0 ? imgUrl : withFreshCaptchaTs(imgUrl)
       const imgResp = await fetch(genUrl, { headers: imgHeaders, redirect: 'manual' })
+      assertPasswordSignInAvailable(redirectTarget(imgResp))
       parseSetCookies(imgResp.headers, jar)
-      if (imgResp.status >= 400) {
+      if (imgResp.status >= 300) {
         const err = new Error('CAPTCHA download failed')
         err.status = 502
         err.reason = 'captcha_download_failed'
@@ -451,6 +481,7 @@ function createPortalLayer(deps = {}) {
     }
     const secure = secureConfig(text)
     const attemptId = rid()
+    assertPasswordSignInAvailable()
     attempts.set(attemptId, {
       jar,
       loginHtml: text,
@@ -466,6 +497,7 @@ function createPortalLayer(deps = {}) {
   }
 
   async function submit(attemptId, username, password, captchaText, signals) {
+    assertPasswordSignInAvailable()
     const attempt = attempts.get(attemptId)
     if (!attempt || attempt.createdAt + ATTEMPT_TTL_MS <= Date.now()) {
       attempts.delete(attemptId)
@@ -565,15 +597,16 @@ function createPortalLayer(deps = {}) {
       },
       body: body.toString(),
     }, jar)
-    const location = resp.headers.get('location') || ''
+    const redirect = redirectTarget(resp)
+    assertPasswordSignInAvailable(redirect, text)
     const seenLogin = looksLikeLoginPage(text)
     const seenInvalid = looksInvalidCredentials(text)
     if (process.env.ARCH_PORTAL_DEBUG === '1') {
-      console.log(`[portal] submit → status=${resp.status} location=${location.slice(0, 120)} fields=${userField},${passField},${captchaField}`)
+      console.log(`[portal] submit → status=${resp.status} redirected=${Boolean(redirect)}`)
       console.log(`[portal] submit markers: login=${seenLogin} invalid=${seenInvalid} len=${text.length}`)
     }
-    const ok = (resp.status >= 300 && resp.status < 400 && !/youLogin|LoginServlet/i.test(location))
-      || (!seenLogin && !seenInvalid && resp.status < 400)
+    const portalRedirect = redirect?.origin === PORTAL_ORIGIN && !/youLogin|LoginServlet/i.test(redirect.pathname)
+    const ok = !seenLogin && !seenInvalid && (resp.ok || portalRedirect)
     if (!ok) {
       const err = new Error('Invalid credentials or CAPTCHA — check and retry')
       err.status = 401
@@ -613,10 +646,30 @@ function createPortalLayer(deps = {}) {
     if (s.expiresAt <= Date.now()) {
       sessions.delete(token)
       dropSessionRow(token)
-      dropSessionRow(token)
       return null
     }
     return s
+  }
+
+  // Never return a sign-in redirect as a successful (empty) academic report.
+  // Keep unrelated upstream failures isolated from the student's session.
+  function checkReportResponse(token, resp, text) {
+    const redirect = redirectTarget(resp)
+    const authRedirect = redirect && (redirect.hostname === 'accounts.google.com'
+      || (redirect.origin === PORTAL_ORIGIN && /login/i.test(redirect.pathname)))
+    if (resp.status === 401 || authRedirect || looksLikeLoginPage(text)) {
+      if (sessions.delete(token)) dropSessionRow(token)
+      const err = new Error('Portal session expired — reconnect')
+      err.status = 401
+      err.reason = 'portal_session_expired'
+      throw err
+    }
+    if (resp.status >= 300) {
+      const err = new Error(`Portal request failed (HTTP ${resp.status})`)
+      err.status = 502
+      err.reason = 'portal_upstream_error'
+      throw err
+    }
   }
 
   async function postForm(token, formId) {
@@ -645,20 +698,7 @@ function createPortalLayer(deps = {}) {
         csrfPreventionSalt: '',
       }).toString(),
     }, s.jar)
-    if (resp.status === 401 || looksLikeLoginPage(text)) {
-      sessions.delete(token)
-      dropSessionRow(token)
-      const err = new Error('Portal session expired — reconnect')
-      err.status = 401
-      err.reason = 'portal_session_expired'
-      throw err
-    }
-    if (resp.status >= 400) {
-      const err = new Error(`Portal request failed (HTTP ${resp.status})`)
-      err.status = 502
-      err.reason = 'portal_upstream_error'
-      throw err
-    }
+    checkReportResponse(token, resp, text)
 
     // Step 2 — the shell declares its own content loader; follow it so the
     // client receives the report fragment (tables, rows), not page chrome.
@@ -691,20 +731,7 @@ function createPortalLayer(deps = {}) {
         csrfPreventionSalt: shellHiddenValue(text, 'csrfPreventionSalt') || '',
       }).toString(),
     }, s.jar)
-    if (frag.resp.status === 401 || looksLikeLoginPage(frag.text)) {
-      sessions.delete(token)
-      dropSessionRow(token)
-      const err = new Error('Portal session expired — reconnect')
-      err.status = 401
-      err.reason = 'portal_session_expired'
-      throw err
-    }
-    if (frag.resp.status >= 400) {
-      const err = new Error(`Portal request failed (HTTP ${frag.resp.status})`)
-      err.status = 502
-      err.reason = 'portal_upstream_error'
-      throw err
-    }
+    checkReportResponse(token, frag.resp, frag.text)
     return { html: frag.text, retrievedAt: new Date().toISOString() }
   }
 
@@ -727,20 +754,7 @@ function createPortalLayer(deps = {}) {
       },
       body: new URLSearchParams({ iden: '1', hdnSubjectId: String(subjectId), status: '2' }).toString(),
     }, s.jar)
-    if (resp.status === 401 || looksLikeLoginPage(text)) {
-      sessions.delete(token)
-      dropSessionRow(token)
-      const err = new Error('Portal session expired — reconnect')
-      err.status = 401
-      err.reason = 'portal_session_expired'
-      throw err
-    }
-    if (resp.status >= 400) {
-      const err = new Error(`Portal request failed (HTTP ${resp.status})`)
-      err.status = 502
-      err.reason = 'portal_upstream_error'
-      throw err
-    }
+    checkReportResponse(token, resp, text)
     return { html: text, retrievedAt: new Date().toISOString() }
   }
 
@@ -780,20 +794,7 @@ function createPortalLayer(deps = {}) {
       },
       body: form.toString(),
     }, s.jar)
-    if (resp.status === 401 || looksLikeLoginPage(text)) {
-      sessions.delete(token)
-      dropSessionRow(token)
-      const err = new Error('Portal session expired — reconnect')
-      err.status = 401
-      err.reason = 'portal_session_expired'
-      throw err
-    }
-    if (resp.status >= 400) {
-      const err = new Error(`Portal request failed (HTTP ${resp.status})`)
-      err.status = 502
-      err.reason = 'portal_upstream_error'
-      throw err
-    }
+    checkReportResponse(token, resp, text)
     return { html: text, retrievedAt: new Date().toISOString() }
   }
 
