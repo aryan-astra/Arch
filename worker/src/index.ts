@@ -24,9 +24,12 @@ function json(data: unknown, status = 200): Response {
   })
 }
 
+// Reuse local sessions across requests until the dev Worker restarts.
+const localSessions = new MemorySessionStore()
+
 function storeFor(env: Env): SessionStore {
   if (env.SESSIONS) return new KvSessionStore(env.SESSIONS)
-  return new MemorySessionStore()
+  return localSessions
 }
 
 async function readJson(req: Request): Promise<Record<string, unknown>> {

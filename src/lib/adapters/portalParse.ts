@@ -75,8 +75,8 @@ function splitMarkPair(raw: string): { scored: ExactValue; max: ExactValue } {
   return { scored: exact((parts[0] ?? '').trim()), max: exact((parts[1] ?? '').trim()) }
 }
 
-function parseDocument(html: string): Document {
-  return new DOMParser().parseFromString(html, 'text/html')
+function parseDocument(source: string | Document): Document {
+  return typeof source === 'string' ? new DOMParser().parseFromString(source, 'text/html') : source
 }
 
 /** Attendance overview + monthly aggregates. */
@@ -164,7 +164,7 @@ export function extractPortalSubjectIds(html: string): string[] {
 }
 
 /** Grade history + credit summary. */
-export function parsePortalGrades(html: string): PortalGradeSummary {
+export function parsePortalGrades(html: string | Document): PortalGradeSummary {
   const doc = parseDocument(html)
   const tables = Array.from(doc.querySelectorAll('table'))
   const grades: PortalGrade[] = []
@@ -279,7 +279,7 @@ export function parsePortalCalendar(html: string): { days: PortalCalendarDay[]; 
  * Hidden fields of a portal report form, used to drive the two-step reports
  * (calendar template → calendar rows) without hardcoding their values.
  */
-export function extractPortalHiddenFields(html: string): Record<string, string> {
+export function extractPortalHiddenFields(html: string | Document): Record<string, string> {
   const doc = parseDocument(html)
   const fields: Record<string, string> = {}
   for (const input of Array.from(doc.querySelectorAll('input'))) {
@@ -293,7 +293,7 @@ export function extractPortalHiddenFields(html: string): Record<string, string> 
 }
 
 /** <option value data-fromdate data-todate> entries of a report's template select. */
-export function extractPortalTemplateOptions(html: string): Array<{ id: string; label: string; fromDate: string; toDate: string }> {
+export function extractPortalTemplateOptions(html: string | Document): Array<{ id: string; label: string; fromDate: string; toDate: string }> {
   const doc = parseDocument(html)
   const options: Array<{ id: string; label: string; fromDate: string; toDate: string }> = []
   for (const option of Array.from(doc.querySelectorAll('select option'))) {
@@ -311,7 +311,7 @@ export function extractPortalTemplateOptions(html: string): Array<{ id: string; 
 }
 
 /** Inner report URL declared by a portal report page (e.g. its AJAX target). */
-export function extractPortalReportTarget(html: string): string | null {
+export function extractPortalReportTarget(html: string | Document): string | null {
   const doc = parseDocument(html)
   for (const script of Array.from(doc.querySelectorAll('script'))) {
     const text = script.textContent ?? ''
@@ -319,6 +319,16 @@ export function extractPortalReportTarget(html: string): string | null {
     if (match?.[1]) return match[1]
   }
   return null
+}
+
+/** Read all inputs needed by the next request from one parse of the form. */
+export function extractPortalReportForm(html: string) {
+  const doc = parseDocument(html)
+  return {
+    hidden: extractPortalHiddenFields(doc),
+    templates: extractPortalTemplateOptions(doc),
+    target: extractPortalReportTarget(doc),
+  }
 }
 
 // ── Course status (menu id 84) ────────────────────────────────────────────────
@@ -432,7 +442,7 @@ export interface PortalGradeBand {
   result: string
 }
 
-export function parsePortalGradeScale(html: string): PortalGradeBand[] {
+export function parsePortalGradeScale(html: string | Document): PortalGradeBand[] {
   const doc = parseDocument(html)
   const table = Array.from(doc.querySelectorAll('table')).find((t) => {
     const head = t.querySelector('tr')?.textContent ?? ''
@@ -451,6 +461,11 @@ export function parsePortalGradeScale(html: string): PortalGradeBand[] {
     })
   }
   return bands
+}
+
+export function parsePortalGradesWithScale(html: string) {
+  const doc = parseDocument(html)
+  return { grades: parsePortalGrades(doc), scale: parsePortalGradeScale(doc) }
 }
 
 /** True when a report body is the portal's "nothing here" placeholder. */

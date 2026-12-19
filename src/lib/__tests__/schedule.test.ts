@@ -13,6 +13,13 @@ describe('schedule grouping', () => {
     expect(groups[1]).toMatchObject({ timeSlot: '10:40–11:30', period: 4, count: 1 })
   })
 
+  it('matches mixed lab slots without claiming theory periods or replacing the first match', () => {
+    const lab = { ...course, code: 'LAB', slot: 'A + P1 + L2' }
+    const other = { ...course, code: 'OTHER', slot: 'AB' }
+    const periods = getTodayClasses(1, [lab, course, other], { 1: [' b ', 'P1', 'A', 'L2', 'F', 'P2'] })
+    expect(periods.map(p => p.course?.code)).toEqual(['OTHER', 'LAB', 'TEST101', 'LAB', undefined])
+  })
+
   it('does not bridge an unregistered practical period', () => {
     const groups = groupClasses(getTodayClasses(1, [course], { 1: ['A', 'P1', 'A'] }))
     expect(groups.map(group => group.count)).toEqual([1, 1])

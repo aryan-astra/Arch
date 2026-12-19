@@ -114,25 +114,3 @@ export const ATTENDANCE: AttendanceCourse[] = []
 
 // EMPTY SAFE DEFAULTS (DO NOT ADD REAL DATA HERE)
 export const INTERNAL_MARKS: InternalMark[] = []
-
-/** Compute how many more consecutive classes needed to reach `target` % */
-export function classesNeededToReach(conducted: number, absent: number, target = 75): number {
-  const attended = conducted - absent
-  if ((attended / conducted) * 100 >= target) return 0
-  // solve: (attended + n) / (conducted + n) = target/100
-  // attended + n = (target/100)*(conducted + n)
-  // attended + n = (target/100)*conducted + (target/100)*n
-  // n*(1 - target/100) = (target/100)*conducted - attended
-  const ratio = target / 100
-  const n = (ratio * conducted - attended) / (1 - ratio)
-  return Math.ceil(n)
-}
-
-/** Classes the student can still miss while staying at or above `target` % */
-export function classesSafeToMiss(conducted: number, absent: number, target = 75): number {
-  const attended = conducted - absent
-  // (attended) / (conducted + n) = target/100  → n = attended/(target/100) - conducted
-  const ratio = target / 100
-  const safeTotal = Math.floor(attended / ratio) - conducted
-  return Math.max(0, safeTotal)
-}

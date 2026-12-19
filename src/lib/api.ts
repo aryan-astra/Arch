@@ -1,9 +1,12 @@
+import { requirePortalPasswordSupport } from './portalAccess'
+import { loadCredentials, isAutoReloginOptedIn } from './credentials'
+import { persistSessionSnapshot } from './storage'
 // API client — fetches real data from academia.srmist.edu.in via Vite proxy
 // Proxy strips /api prefix and forwards to the target with session cookies
 
 import { SLOT_TIMES } from '../data/real-data'
 import type { AttendanceCourse, InternalMark, StudentInfo } from '../data/real-data'
-import { extractPortalHiddenFields, extractPortalTemplateOptions, extractPortalReportTarget } from './adapters/portalParse'
+import { extractPortalReportForm } from './adapters/portalParse'
 
 export interface LiveAttendanceResult {
   student: StudentInfo
@@ -323,7 +326,10 @@ let _sessionToken: string | null = null
 type SessionPersistence = 'session' | 'local'
 
 export function setSessionToken(token: string | null, persistence: SessionPersistence = 'session') {
-  if (token !== _sessionToken) menuCache = null
+  if (token !== _sessionToken) {
+    menuCache = null
+    menuRead = null
+  }
   _sessionToken = token
   if (token) {
     if (persistence === 'local') {
@@ -405,53 +411,41 @@ function assertNotLoggedOutHtml(html: string): void {
   }
 }
 
+let loginGeneration = 0
+
 export async function loginUser(
   email: string,
   password: string,
   opts?: { trusted?: boolean; signal?: AbortSignal }
 ): Promise<{ success: boolean; error?: string; sessionTerminated?: boolean }> {
-  // P1: exponential backoff for transient network errors. Definitive failures
-  // (4xx, explicit error from server) short-circuit immediately.
-  const BACKOFFS_MS = [0, 700, 1400, 2800]
-  let lastErr = ''
-  for (let attempt = 0; attempt < BACKOFFS_MS.length; attempt++) {
-    if (BACKOFFS_MS[attempt]) {
-      await new Promise((r) => setTimeout(r, BACKOFFS_MS[attempt]))
+  // Auth can create a session even when a response is lost. Only retry on
+  // a new user action, never replay a password POST automatically.
+  const generation = ++loginGeneration
+  try {
+    const resp = await fetch('/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password, trusted: Boolean(opts?.trusted) }),
+      signal: opts?.signal,
+    })
+    const data = await resp.json().catch(() => null) as {
+      success?: boolean; sessionToken?: string; error?: string; sessionTerminated?: boolean
+    } | null
+    if (generation !== loginGeneration || opts?.signal?.aborted) return { success: false, error: 'Login cancelled' }
+    if (!resp.ok || !data?.success || !data.sessionToken) {
+      return { success: false, error: data?.error || 'Academia did not complete sign-in. Try again.' }
     }
-    if (opts?.signal?.aborted) {
-      return { success: false, error: 'Login cancelled' }
-    }
-    try {
-      const resp = await fetch('/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, trusted: Boolean(opts?.trusted) }),
-        signal: opts?.signal,
-      })
-      let data: { success?: boolean; sessionToken?: string; error?: string; sessionTerminated?: boolean } = {}
-      try { data = await resp.json() } catch { /* non-JSON body */ }
-      if (data.success && data.sessionToken) {
-        setSessionToken(data.sessionToken, opts?.trusted ? 'local' : 'session')
-        return { success: true, sessionTerminated: Boolean(data.sessionTerminated) }
-      }
-      // 4xx or explicit error => do not retry.
-      if (resp.status >= 400 && resp.status < 500) {
-        return { success: false, error: data.error || 'Login failed' }
-      }
-      lastErr = data.error || `Server returned ${resp.status}`
-      // 5xx: fall through to retry.
-    } catch (err) {
-      if ((err as { name?: string })?.name === 'AbortError') {
-        return { success: false, error: 'Login cancelled' }
-      }
-      lastErr = 'Network error — is the server running?'
-    }
+    setSessionToken(data.sessionToken, opts?.trusted ? 'local' : 'session')
+    return { success: true, sessionTerminated: Boolean(data.sessionTerminated) }
+  } catch {
+    return { success: false, error: opts?.signal?.aborted ? 'Login cancelled' : 'Could not reach Academia. Try again.' }
   }
-  return { success: false, error: lastErr || 'Login failed after multiple attempts' }
 }
 
 export async function logoutUser() {
   const token = getSessionToken()
+  loginGeneration++
+  setSessionToken(null)
   if (token) {
     try {
       await fetch('/auth/logout', {
@@ -460,7 +454,6 @@ export async function logoutUser() {
       })
     } catch { /* ignore */ }
   }
-  setSessionToken(null)
 }
 
 // Silent re-login using credentials persisted in the WebCrypto-backed vault.
@@ -474,28 +467,23 @@ export async function logoutUser() {
 // result.
 let autoReloginInFlight: Promise<boolean> | null = null
 
-export function tryAutoRelogin(): Promise<boolean> {
+export function tryAutoRelogin(expectedEmail?: string): Promise<boolean> {
   if (autoReloginInFlight) return autoReloginInFlight
+  const generation = loginGeneration
   autoReloginInFlight = (async () => {
     try {
-      const { loadCredentials, isAutoReloginOptedIn } = await import('./credentials')
       if (!isAutoReloginOptedIn()) return false
       const creds = await loadCredentials()
-      if (!creds) return false
+      if (!creds || generation !== loginGeneration || (expectedEmail && creds.email !== expectedEmail)) return false
       const result = await loginUser(creds.email, creds.password, { trusted: true })
       if (result.success) {
-        const { persistSessionSnapshot } = await import('./storage')
         persistSessionSnapshot({ email: creds.email, trusted: true, loginAt: Date.now() })
       }
       return result.success
     } catch {
       return false
-    } finally {
-      // Release the lock after a short cool-down to avoid hammering Zoho if the
-      // stored password is stale (will produce repeated 401s otherwise).
-      setTimeout(() => { autoReloginInFlight = null }, 1500)
     }
-  })()
+  })().finally(() => { autoReloginInFlight = null })
   return autoReloginInFlight
 }
 
@@ -902,10 +890,23 @@ function pickPageByPattern(menu: SrmMenu, patterns: RegExp[]): string[] {
   return menu.pages.filter((page) => patterns.some((pattern) => pattern.test(page)))
 }
 
+let menuRead: Promise<SrmMenu> | null = null
+
 export async function fetchSrmMenu(force = false): Promise<SrmMenu> {
   if (!force && menuCache && Date.now() - menuCache.at < MENU_TTL_MS) return menuCache.menu
   const token = getSessionToken()
   if (!token) throw new Error('Not authenticated')
+  if (menuRead) return menuRead
+  const pending = requestMenu(token)
+  menuRead = pending
+  try {
+    return await pending
+  } finally {
+    if (menuRead === pending) menuRead = null
+  }
+}
+
+async function requestMenu(token: string): Promise<SrmMenu> {
   const resp = await fetch('/auth/menu', { headers: { Accept: 'application/json', 'X-Session-Token': token } })
   await throwIfUnauthorized(resp)
   if (!resp.ok) throw new Error(`Server error: HTTP ${resp.status}`)
@@ -916,6 +917,7 @@ export async function fetchSrmMenu(force = false): Promise<SrmMenu> {
     forms: Array.isArray(body.forms) ? body.forms : [],
     reports: Array.isArray(body.reports) ? body.reports : [],
   }
+  if (getSessionToken() !== token) throw new Error('Academia account changed')
   menuCache = { at: Date.now(), menu }
   return menu
 }
@@ -1000,11 +1002,6 @@ export async function fetchTimetableProfileAndCredits(): Promise<TimetableProfil
     timetableByDay,
     registeredCourses: metadata.courses,
   }
-}
-
-export async function fetchTimetableProfilePatch(): Promise<Partial<StudentInfo>> {
-  const data = await fetchTimetableProfileAndCredits()
-  return data.profilePatch
 }
 
 export interface AcademicCalendarEvent {
@@ -1236,34 +1233,22 @@ export function getTodayClasses(
     return []
   }
   const slots = timetableByDay[dayOrder] ?? []
-  const courseList = courses
-
-  const toCourseSlotTokens = (slotValue: string): string[] => (
-    extractSlotTokens(slotValue)
-  )
+  // A course can cover several periods. Parse its slot string once and
+  // preserve the first registration when two courses claim the same slot.
+  const coursesBySlot = new Map<string, TimetableCourseRef>()
+  for (const course of courses) {
+    const tokens = extractSlotTokens(course.slot)
+    const practical = course.type === 'Practical' || tokens.some(token =>
+      PRACTICAL_SLOT_TOKEN_PATTERN.test(token) || LAB_SLOT_TOKEN_PATTERN.test(token))
+    for (const token of tokens) {
+      if (!SLOT_TOKEN_PATTERN.test(token) || (practical && THEORY_SLOT_TOKEN_PATTERN.test(token))) continue
+      if (!coursesBySlot.has(token)) coursesBySlot.set(token, course)
+    }
+  }
 
   return slots.map((slotCode, idx) => {
     const normalizedSlotCode = slotCode.trim().toUpperCase()
-    const course = courseList.find(c => {
-      const slotTokens = toCourseSlotTokens(c.slot)
-      const hasSlotToken = slotTokens.includes(normalizedSlotCode)
-      const isPracticalCourse =
-        c.type === 'Practical' ||
-        slotTokens.some((token) => PRACTICAL_SLOT_TOKEN_PATTERN.test(token) || LAB_SLOT_TOKEN_PATTERN.test(token))
-
-      // Match lab slots (P## pattern)
-      if (PRACTICAL_SLOT_TOKEN_PATTERN.test(normalizedSlotCode)) {
-        return hasSlotToken && isPracticalCourse
-      }
-      // Match L slots
-      if (LAB_SLOT_TOKEN_PATTERN.test(normalizedSlotCode)) {
-        return hasSlotToken
-      }
-      // Match theory slots (single letter or normalized token)
-      if (THEORY_SLOT_TOKEN_PATTERN.test(normalizedSlotCode)) return hasSlotToken && !isPracticalCourse
-      return false
-    }) ?? null
-
+    const course = coursesBySlot.get(normalizedSlotCode) ?? null
     return {
       period: idx + 1,
       timeSlot: SLOT_TIMES[idx] ?? '',
@@ -1271,12 +1256,7 @@ export function getTodayClasses(
       course,
     }
   }).filter((slotRow) => (
-    slotRow.course !== null ||
-    (
-      THEORY_SLOT_TOKEN_PATTERN.test(slotRow.slot) &&
-      !PRACTICAL_SLOT_TOKEN_PATTERN.test(slotRow.slot) &&
-      !LAB_SLOT_TOKEN_PATTERN.test(slotRow.slot)
-    )
+    slotRow.course !== null || THEORY_SLOT_TOKEN_PATTERN.test(slotRow.slot)
   ))
 }
 
@@ -1571,7 +1551,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   if (!resp.ok) {
     let detail = `Server error: HTTP ${resp.status}`
     try {
-      const body = (await resp.clone().json()) as { error?: string }
+      const body = (await resp.json()) as { error?: string }
       if (body?.error) detail = body.error
     } catch { /* keep default */ }
     throw new Error(detail)
@@ -1792,16 +1772,8 @@ function setPortalToken(token: string | null, email?: string | null): void {
   } catch { /* ignore */ }
 }
 
-export function clearPortalToken(email?: string | null): void {
-  try {
-    if (email) {
-      localStorage.removeItem(portalTokenKey(email))
-      return
-    }
-    for (const key of Object.keys(localStorage)) {
-      if (key.startsWith(PORTAL_TOKEN_PREFIX)) localStorage.removeItem(key)
-    }
-  } catch { /* ignore */ }
+export function clearPortalToken(email = portalIdentity): void {
+  if (email) setPortalToken(null, email)
 }
 
 export interface PortalCaptcha {
@@ -1813,6 +1785,8 @@ export interface PortalCaptcha {
 }
 
 export async function startPortalSession(username: string): Promise<PortalCaptcha> {
+  requirePortalPasswordSupport()
+  const identity = portalIdentity
   const resp = await fetch('/portal/session/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -1821,12 +1795,15 @@ export async function startPortalSession(username: string): Promise<PortalCaptch
   if (!resp.ok) {
     let detail = `Portal unreachable: HTTP ${resp.status}`
     try {
-      const body = (await resp.clone().json()) as { error?: string }
+      const body = (await resp.json()) as { error?: string; reason?: string }
       if (body?.error) detail = body.error
+      if (body?.reason === 'portal_google_required') detail += ' [portal_google_required]'
     } catch { /* keep default */ }
     throw new Error(detail)
   }
-  return (await resp.json()) as PortalCaptcha
+  const challenge = (await resp.json()) as PortalCaptcha
+  if (identity !== portalIdentity) throw new Error('Portal session changed [portal_session_changed]')
+  return challenge
 }
 
 export async function submitPortalSession(
@@ -1836,6 +1813,9 @@ export async function submitPortalSession(
   captchaText: string,
   signals?: { timeElapsedSec: number; interactCount: number; telemetry: string },
 ): Promise<string> {
+  requirePortalPasswordSupport()
+  const identity = portalIdentity
+  const previous = getPortalToken()
   const resp = await fetch('/portal/session/submit', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -1844,8 +1824,9 @@ export async function submitPortalSession(
   if (!resp.ok) {
     let detail = `Portal login failed: HTTP ${resp.status}`
     try {
-      const body = (await resp.clone().json()) as { error?: string }
+      const body = (await resp.json()) as { error?: string; reason?: string }
       if (body?.error) detail = body.error
+      if (body?.reason === 'portal_google_required') detail += ' [portal_google_required]'
     } catch { /* keep default */ }
     throw new Error(detail)
   }
@@ -1853,11 +1834,13 @@ export async function submitPortalSession(
   if (!body.portalToken) throw new Error('Portal login failed: no session issued')
   // Stored under the signed-in Arch identity (set at login), never the raw
   // request username, so reads and writes always hit the same scoped key.
-  setPortalToken(body.portalToken)
+  if (!identity || identity !== portalIdentity || previous !== getPortalToken()) throw new Error('Portal session changed [portal_session_changed]')
+  setPortalToken(body.portalToken, identity)
   return body.portalToken
 }
 
 async function portalPost(path: string, payload: Record<string, unknown>): Promise<{ html: string; retrievedAt: string }> {
+  const identity = portalIdentity
   const token = getPortalToken()
   if (!token) throw new Error('Portal not connected [portal_session_expired]')
   const resp = await fetch(path, {
@@ -1869,12 +1852,14 @@ async function portalPost(path: string, payload: Record<string, unknown>): Promi
     },
     body: JSON.stringify(payload),
   })
+  const body = resp.ok ? await resp.json() as { html: string; retrievedAt: string } : null
+  if (identity !== portalIdentity || token !== getPortalToken()) throw new Error('Portal session changed [portal_session_changed]')
   if (resp.status === 401) {
-    setPortalToken(null, portalIdentity)
+    setPortalToken(null, identity)
     throw new Error('Portal session expired — reconnect [portal_session_expired]')
   }
-  if (!resp.ok) throw new Error(`Portal request failed: HTTP ${resp.status}`)
-  return (await resp.json()) as { html: string; retrievedAt: string }
+  if (!body) throw new Error(`Portal request failed: HTTP ${resp.status}`)
+  return body
 }
 
 /**
@@ -1915,10 +1900,7 @@ export async function fetchPortalReportSequence(
   select: (form: { hidden: Record<string, string>; templates: Array<{ id: string; label: string; fromDate: string; toDate: string }>; target: string | null }) => { path: string; params: Record<string, string> } | null,
 ): Promise<{ html: string; retrievedAt: string; formHtml: string }> {
   const first = await fetchPortalReport(formId)
-  const hidden = extractPortalHiddenFields(first.html)
-  const templates = extractPortalTemplateOptions(first.html)
-  const target = extractPortalReportTarget(first.html)
-  const next = select({ hidden, templates, target })
+  const next = select(extractPortalReportForm(first.html))
   if (!next) {
     return { html: first.html, retrievedAt: first.retrievedAt, formHtml: first.html }
   }

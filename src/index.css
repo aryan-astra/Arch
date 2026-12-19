@@ -95,7 +95,8 @@ button { font: inherit; border: none; background: none; color: inherit; cursor: 
 button:disabled { cursor: not-allowed; opacity: 0.5; }
 input, textarea { font: inherit; color: inherit; }
 a { color: inherit; text-decoration: none; }
-svg { display: block; fill: currentColor; flex-shrink: 0; }
+svg { display: block; flex-shrink: 0; }
+svg:not([fill]) { fill: currentColor; }
 img { max-width: 100%; }
 :focus-visible { outline: 2px solid var(--theme-accent); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {
@@ -332,8 +333,8 @@ img { max-width: 100%; }
   position: relative;
   overflow: hidden;
   border-radius: 16px;
-  padding-top: 8px;
-  padding-bottom: 8px;
+  padding: 8px 10px;
+  gap: 6px;
   border: none;
   background: transparent;
   color: var(--ink-4);
@@ -363,6 +364,8 @@ img { max-width: 100%; }
   color: var(--ink-0);
   box-shadow: 0 1px 4px rgba(0,0,0,0.12);
 }
+.expandable-nav-btn:not(.active) .expandable-nav-label { display: none; }
+.expandable-nav-btn.has-badge { padding-right: 17px; }
 .expandable-nav-label {
   overflow: hidden;
   white-space: nowrap;
@@ -1261,7 +1264,7 @@ img { max-width: 100%; }
   font-variant-numeric: tabular-nums;
 }
 .attendance-overview-pct.danger { color: #D7352A; }
-.attendance-overview-pct.ok { color: #228B4D; }
+.attendance-overview-pct.ok { color: var(--live-accent); }
 .attendance-overview-pct.unknown { opacity: 0.55; }
 .attendance-overview-meta {
   display: grid;
@@ -1668,22 +1671,13 @@ img { max-width: 100%; }
   border-color: rgba(52,199,89,0.24);
   color: #1E6A3A;
 }
-.attendance-planner-foot {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 11px;
-  color: var(--ink-3);
-}
-.attendance-planner-foot strong {
-  color: var(--ink-1);
-  font-variant-numeric: tabular-nums;
-}
 
 .insight-sheet-backdrop {
   background: rgba(0, 0, 0, 0.46);
 }
 .insight-sheet-panel {
+  max-width: 580px;
+  margin-inline: auto;
   background: rgba(255, 255, 255, 0.92);
   backdrop-filter: saturate(190%) blur(18px);
   -webkit-backdrop-filter: saturate(190%) blur(18px);
@@ -1953,10 +1947,6 @@ img { max-width: 100%; }
   }
   .attendance-planner-stats {
     grid-template-columns: 1fr;
-  }
-  .attendance-planner-foot {
-    flex-direction: column;
-    gap: 4px;
   }
   .marks-insight-metrics {
     grid-template-columns: 1fr;
@@ -2447,68 +2437,16 @@ img { max-width: 100%; }
   overflow-y: auto;
   overscroll-behavior: none;
 }
-/* LightRays canvas — rendered behind everything on every viewport so the
-   cyan beams from the top set the mood the moment the page loads. */
 .login-lightrays {
   position: absolute;
   inset: 0;
-  z-index: 0;
   pointer-events: none;
+  background: radial-gradient(ellipse 26% 72% at 50% -4%, #bbcafa38, transparent 90%),
+    conic-gradient(from 150deg at 50% -18%, transparent, #a9c8ff0f 18deg, transparent 24deg, #e0ecff0d 39deg, transparent 60deg);
 }
-.login-spotlight-wrap {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-  z-index: 0;
-}
-.login-spotlight {
-  position: absolute;
-  left: 0;
-  top: 0;
-  border-radius: 999px;
-  opacity: 0.75;
-}
-.login-spotlight-primary {
-  width: min(118vw, 760px);
-  height: 170px;
-  top: 22px;
-  left: -50%;
-  background: linear-gradient(100deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.18) 22%, rgba(255,255,255,0.95) 46%, rgba(255,255,255,0.26) 66%, rgba(255,255,255,0) 86%);
-  filter: blur(24px);
-  transform-origin: left center;
-  animation: login-spotlight-beam 5.8s cubic-bezier(0.22, 0.61, 0.36, 1) infinite alternate;
-}
-.login-spotlight-secondary {
-  width: min(64vw, 360px);
-  height: 144px;
-  top: 92px;
-  left: 18%;
-  background: radial-gradient(ellipse at left center, rgba(255,255,255,0.34) 0%, rgba(255,255,255,0) 76%);
-  filter: blur(26px);
-  animation: login-spotlight-glow 6.4s ease-in-out infinite alternate;
-}
-.login-spotlight-wrap.compact .login-spotlight {
-  opacity: 0.45;
-}
-@keyframes login-spotlight-beam {
-  0% {
-    transform: rotate(28deg) translateX(-20px) translateY(0) scale(0.94);
-    opacity: 0.4;
-  }
-  100% {
-    transform: rotate(28deg) translateX(18px) translateY(6px) scale(1.02);
-    opacity: 0.92;
-  }
-}
-@keyframes login-spotlight-glow {
-  0% {
-    transform: translateX(-20px);
-    opacity: 0.18;
-  }
-  100% {
-    transform: translateX(10px);
-    opacity: 0.48;
+@media (max-width: 899px) {
+  .login-lightrays {
+    background: radial-gradient(ellipse 80% 55% at 50% 22%, color-mix(in srgb, var(--theme-accent) 18%, transparent), transparent 95%);
   }
 }
 .login-hero {
@@ -2597,18 +2535,6 @@ img { max-width: 100%; }
   color: var(--ink-0);
   line-height: 1.02;
 }
-/* BlurText renders a <p> — strip default paragraph margin */
-p.login-title-big,
-.login-title-big.blur-text {
-  margin: 0;
-  padding: 0;
-  display: block;
-}
-.login-title-big .blur-text-word,
-.login-title-big .blur-text-letter,
-.login-title-big span {
-  display: inline;
-}
 .login-subtitle {
   font-size: clamp(11px, 3vw, 13px);
   font-weight: 600;
@@ -2617,75 +2543,7 @@ p.login-title-big,
   line-height: 1.34;
   max-width: 32ch;
 }
-.hero-badge-wrap {
-  margin-top: 2px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  text-decoration: none;
-}
-.hero-badge-btn {
-  padding: 0;
-  background: transparent;
-  border: none;
-}
-.hero-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999px;
-  border: 1px solid rgba(255,255,255,0.28);
-  background: rgba(10,11,13,0.62);
-  color: rgba(255,255,255,0.9);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-}
-.hero-badge--default {
-  background: rgba(10,11,13,0.62);
-}
-.hero-badge--outline {
-  border-color: rgba(255,255,255,0.42);
-}
-.hero-badge--ghost {
-  border-color: rgba(255,255,255,0.16);
-  background: rgba(10,11,13,0.44);
-}
-.hero-badge--sm {
-  gap: 6px;
-  padding: 4.5px 11px;
-  font-size: 10.5px;
-}
-.hero-badge--md {
-  gap: 7px;
-  padding: 7px 14px;
-  font-size: 12px;
-}
-.hero-badge--lg {
-  gap: 9px;
-  padding: 9px 16px;
-  font-size: 13px;
-}
-.hero-badge--highlighted {
-  border-color: rgba(255,255,255,0.68);
-  box-shadow: 0 0 0 1px rgba(255,255,255,0.2), 0 8px 20px rgba(0,0,0,0.26);
-  background: linear-gradient(180deg, rgba(32,34,38,0.78), rgba(10,11,13,0.7));
-}
-.hero-badge-icon,
-.hero-badge-end-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.hero-badge-text {
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  line-height: 1;
-}
-.hero-badge-alpha {
-  font-size: 14px;
-  line-height: 1;
-  font-weight: 800;
-}
+
 .login-tagline {
   font-size: clamp(10px, 2.6vw, 11.5px);
   color: var(--ink-4);
@@ -2728,20 +2586,6 @@ p.login-title-big,
   .login-screen {
     padding-top: max(calc(env(safe-area-inset-top, 0px) + 8px), 8px);
   }
-  .login-spotlight-primary {
-    width: 118vw;
-    height: 140px;
-    top: 16px;
-    left: -58%;
-    filter: blur(18px);
-  }
-  .login-spotlight-secondary {
-    width: 54vw;
-    height: 118px;
-    left: 20%;
-    top: 78px;
-    filter: blur(20px);
-  }
 }
 .login-form-area {
   margin: auto 12px max(env(safe-area-inset-bottom, 10px), 10px);
@@ -2771,18 +2615,11 @@ p.login-title-big,
 }
 .login-screen.password-step .login-title-big { font-size: 19px; }
 .login-screen.password-step .login-subtitle { display: none; }
-.login-screen.password-step .login-alpha-hero-badge { display: none; }
 .login-screen.password-step .login-mobile-note { display: none; }
 .login-screen.password-step .login-community-note { display: none; }
 .login-screen.password-step .login-tagline { display: none; }
 .login-screen.password-step .login-form-area { padding-top: 10px; }
 
-/* Lanyard ID-card slot (login screen).
-   Rendered on BOTH the NetID (email) and password steps so the 3D card is
-   present from the first impression. The slot sits between the hero header
-   and the form, with pointer-events:auto so the user can drag/swing the card.
-   The slot stretches further toward the form on mobile so the card renders
-   visibly larger and closer to the reader (per user request). */
 .login-lanyard-slot {
   position: absolute;
   inset: 0;
@@ -2792,71 +2629,9 @@ p.login-title-big,
   align-items: stretch;
   justify-content: center;
 }
-/* On the NetID step the hero is taller (big logo + headline + subtitle +
-   notes) so the slot is still full-screen; content overlays on top. */
-.login-lanyard-slot--email {
-  inset: 0;
-}
-/* Right-side feature panel — desktop only */
 .login-right-panel { display: none; }
 
-/* Mobile: constrain lanyard to center space so card doesn't swamp the text */
-@media (max-width: 899px) {
-  .login-lanyard-slot,
-  .login-lanyard-slot--email {
-    top: 28%;
-    bottom: 28%;
-    left: -8%;
-    right: -8%;
-    height: auto;
-  }
-  /* Password step: the hero compacts, so reframe the slot to the freed
-     upper area — otherwise only the rope shows and the card drops out. */
-  .login-screen.password-step .login-lanyard-slot,
-  .login-screen.password-step .login-lanyard-slot--password {
-    top: 4%;
-    bottom: 56%;
-  }
-}
-
-/* ── Card ready: glow → zoom → white flash ──────────────────────────────────
-   Duration matches the 3.7 s window between setCardState("ready") and
-   onSuccess() being called (5 000 ms total – 1 300 ms fill time). */
-.login-lanyard-slot--ready {
-  animation: lanyard-ready-glow 1s ease-out forwards;
-}
-
-@keyframes lanyard-ready-glow {
-  0%, 100% { filter: drop-shadow(0 0 10px rgba(103,219,198,0.18)); }
-  50% { filter: drop-shadow(0 0 28px rgba(103,219,198,0.48)); }
-}
-
-/* White flash overlay — fades in at the very end of the ready window so the
-   transition to the home screen feels like a clean light-burst reveal. */
-.login-ready-flash {
-  position: fixed;
-  inset: 0;
-  background: #ffffff;
-  z-index: 9999;
-  pointer-events: none;
-  opacity: 0;
-  animation: login-flash-white 0.55s ease-in 4.25s forwards;
-}
-
-@keyframes login-flash-white {
-  from { opacity: 0; }
-  to   { opacity: 1; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .login-lanyard-slot--ready { animation: none; }
-  .login-ready-flash         { animation: none; }
-}
-
 @media (min-width: 900px) {
-  /* === Desktop SaaS-startup landing layout =====================================
-     Dark full-bleed background, 2-column grid. Left: hero copy + login form,
-     right: 3D ID-card lanyard. B&W palette with LightRays behind everything. */
   .login-screen {
     /* The desktop landing is a cinematic dark stage in every app theme —
        pin the two-tone dark tokens inside this scope so themed rules
@@ -2920,21 +2695,9 @@ p.login-title-big,
   /* Mobile logo is hidden on desktop; desktop uses separate .login-logo */
   .login-screen .login-logo--mobile { display: none; }
 
-  /* Alpha badge — sits right below logo, left-aligned */
-  .login-screen .login-alpha-hero-badge {
-    align-self: flex-start;
-    margin-top: 0;
-  }
-  .login-screen .hero-badge {
-    border-color: rgba(255,255,255,0.28);
-    background: rgba(255,255,255,0.04);
-    color: rgba(255,255,255,0.9);
-  }
-
   /* Giant heading */
   .login-screen .login-title-big,
-  .login-screen p.login-title-big,
-  .login-screen .login-title-big.blur-text {
+  .login-screen h1.login-title-big {
     font-size: clamp(44px, 4.8vw, 68px);
     line-height: 1.0;
     letter-spacing: -0.03em;
@@ -3058,10 +2821,6 @@ p.login-title-big,
     pointer-events: auto;
   }
 
-  /* Kill the mobile-only spotlight wash */
-  .login-screen .login-spotlight-wrap { display: none; }
-
-  /* LightRays sits behind everything full-bleed */
   .login-screen .login-lightrays { z-index: 0; }
 
   /* ── Right-side feature panel ─────────────────────────────────────────── */
@@ -3081,36 +2840,14 @@ p.login-title-big,
     border-radius: 16px;
     padding: 18px 18px 16px;
     z-index: 4;
-    pointer-events: none;
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--ink-2);
   }
-  .lrp-header {
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0;
-    text-transform: none;
-    color: var(--ink-4);
-  }
-  .lrp-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 9px;
-  }
-  .lrp-list li {
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    font-size: 12.5px;
-    color: var(--ink-3);
-    line-height: 1.4;
-  }
-  .lrp-check {
-    flex-shrink: 0;
-    color: var(--ink-4);
-    margin-top: 1px;
-  }
+  .lrp-header { font-size: 16px; font-weight: 650; color: var(--ink-1); }
+  .login-right-panel p { margin: 0; }
+  .login-right-panel button { text-align: left; font: inherit; }
+  .login-right-panel .login-feedback-link { color: var(--ink-1); }
 
   /* Keep full layout on password step too */
   .login-screen.password-step .login-hero {
@@ -3119,7 +2856,6 @@ p.login-title-big,
   }
   .login-screen.password-step .login-title-big { font-size: clamp(36px, 3.6vw, 52px); }
   .login-screen.password-step .login-subtitle { display: block; }
-  .login-screen.password-step .login-alpha-hero-badge { display: inline-flex; }
   .login-screen.password-step .login-mobile-note { display: none; }
   .login-screen.password-step .login-community-note { display: block; }
   .login-screen.password-step .login-tagline { display: block; }
@@ -3460,7 +3196,7 @@ p.login-title-big,
   color: var(--ink-4);
   font-size: 14px;
 }
-.empty-icon { font-size: 28px; margin-bottom: 8px; }
+.empty-icon { display: grid; place-items: center; font-size: 28px; margin-bottom: 8px; }
 
 /* ── Page spacers ─────────────────────────────────── */
 .page-spacer { height: 10px; }
@@ -3572,8 +3308,6 @@ p.login-title-big,
 .theme-tone-dark .attendance-planner-field input,
 .theme-tone-dark .attendance-planner-stat { background: #161618; border-color: #2E2E33; color: #F5F5F7; }
 .theme-tone-dark .attendance-planner-note { background: rgba(30,30,33,0.86); border-color: #2E2E33; color: #F5F5F7; }
-.theme-tone-dark .attendance-planner-foot { color: rgba(245,245,247,0.65); }
-.theme-tone-dark .attendance-planner-foot strong { color: #F5F5F7; }
 .theme-tone-dark .insight-sheet-panel { background: rgba(24,24,27,0.94); }
 .theme-tone-dark .marks-trend-row { border-color: #2E2E33; background: rgba(30,30,33,0.84); }
 .theme-tone-dark .marks-trend-code { color: rgba(245,245,247,0.45); }
@@ -3602,9 +3336,6 @@ p.login-title-big,
     linear-gradient(to bottom, rgba(255,255,255,0.07) 1px, transparent 1px);
   opacity: 0.42;
 }
-.theme-tone-dark .login-spotlight-primary { background: linear-gradient(100deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.22) 22%, rgba(255,255,255,0.98) 46%, rgba(255,255,255,0.32) 66%, rgba(255,255,255,0) 86%); }
-.theme-tone-dark .login-spotlight-secondary { background: radial-gradient(ellipse at left center, rgba(255,255,255,0.42) 0%, rgba(255,255,255,0) 76%); }
-.theme-tone-dark .hero-badge--highlighted { border-color: rgba(255,255,255,0.7); background: linear-gradient(180deg, rgba(31,34,40,0.84), rgba(9,11,15,0.78)); }
 .theme-tone-dark .login-mobile-note { color: rgba(245,245,247,0.66); }
 .theme-tone-dark .login-community-note { color: rgba(245,245,247,0.66); }
 .theme-tone-dark .login-status-note { background: rgba(255,255,255,0.08); border-color: #2E2E33; color: rgba(245,245,247,0.72); }
@@ -3940,9 +3671,6 @@ p.login-title-big,
     linear-gradient(to bottom, rgba(161,47,126,0.12) 1px, transparent 1px);
   opacity: 0.4;
 }
-.theme-pink .login-spotlight-primary { background: linear-gradient(100deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.2) 22%, rgba(255,255,255,0.92) 46%, rgba(255,255,255,0.26) 66%, rgba(255,255,255,0) 86%); }
-.theme-pink .login-spotlight-secondary { background: radial-gradient(ellipse at left center, rgba(255,255,255,0.32) 0%, rgba(255,255,255,0) 76%); }
-.theme-pink .hero-badge--highlighted { border-color: rgba(255,255,255,0.66); color: rgba(255,255,255,0.96); background: linear-gradient(180deg, rgba(31,34,40,0.78), rgba(9,11,15,0.7)); }
 .theme-pink .login-mobile-note { color: rgba(28,31,39,0.78); }
 .theme-pink .login-community-note { color: rgba(28,31,39,0.78); }
 .theme-pink .login-status-note { border-color: rgba(214,27,132,0.2); background: rgba(255,245,250,0.95); color: #8C1F5F; }
@@ -4099,6 +3827,8 @@ p.login-title-big,
 }
 
 .cooking-grainient-bg {
+  background: radial-gradient(ellipse at 15% 10%, #ff9ffc, transparent 63%),
+    linear-gradient(128deg, #5227ff 25%, #b19eef);
   position: absolute;
   left: 0;
   right: 0;
@@ -5616,25 +5346,6 @@ p.login-title-big,
     color: inherit;
   }
 
-  /* The dock only renders a label span for the active tab. On desktop every
-     sidebar row needs a label, so inactive rows read theirs from the button's
-     aria-label. The active row already has the real animated label. */
-  .expandable-nav-btn:not(.active)::after {
-    content: attr(aria-label);
-    font-size: 13px;
-    font-weight: 500;
-    letter-spacing: -0.01em;
-    color: var(--ink-4);
-    white-space: nowrap;
-    margin-left: 10px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .expandable-nav-btn:not(.active):hover::after {
-    color: var(--ink-2);
-  }
-
   .expandable-nav-trailing {
     display: flex;
     flex-direction: column;
@@ -5864,13 +5575,7 @@ p.login-title-big,
     font-family: inherit;
   }
 
-  /* ── Home desktop grid ── */
-  .home-desktop-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.65fr);
-    gap: 16px;
-    align-items: start;
-  }
+  .home-mobile-summary { display: none; }
 
   /* ── Home quick-stats row ── */
   .home-stats-row {
@@ -5913,17 +5618,6 @@ p.login-title-big,
     background: linear-gradient(135deg, rgba(10, 132, 255, 0.04) 0%, var(--white) 100%);
   }
 
-  /* Desktop already shows Attendance / At Risk in the stat cards above, so the
-     ring row keeps only the donut — the per-course pills below carry detail. */
-  .home-desktop-right .att-ring-stats-row {
-    display: none;
-  }
-
-  .home-desktop-right .att-ring-row {
-    justify-content: center;
-    padding: 6px 0;
-  }
-
   .home-stat-label {
     font-size: 11px;
     font-weight: 600;
@@ -5947,20 +5641,6 @@ p.login-title-big,
     font-weight: 500;
     color: var(--ink-4);
     margin-top: auto;
-  }
-
-  .home-desktop-left {
-    display: flex;
-    flex-direction: column;
-    gap: 0;
-  }
-
-  .home-desktop-right {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    position: sticky;
-    top: 28px;
   }
 
   /* ── Attendance ring row on home ── */
@@ -6011,6 +5691,10 @@ p.login-title-big,
     align-items: start;
   }
 
+  .attendance-desktop-grid .attendance-overview-top {
+    flex-direction: column;
+  }
+
   .attendance-desktop-grid .attendance-overview-card {
     position: sticky;
     top: 24px;
@@ -6036,8 +5720,8 @@ p.login-title-big,
 
   .course-list {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+    gap: 10px;
     margin: 0 0 16px;
   }
 
@@ -6405,11 +6089,7 @@ p.login-title-big,
     opacity: 0.85;
   }
 
-  /* Attendance overview card numbers - large green */
-  .attendance-overview-pct {
-    color: var(--live-accent) !important;
-    font-family: inherit;
-  }
+
 
   /* Timetable live badge */
   .tt-item-wrap.live {
@@ -6495,12 +6175,31 @@ p.login-title-big,
 
 
 .card-palette-control { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; font-size:12px; color:var(--ink-2); }
-.card-palette-control select { font:inherit; font-size:16px; padding:4px 8px; color:var(--ink); background:var(--surface); border:1px solid var(--border); border-radius:8px; }
+.card-palette-control select { font:inherit; font-size:16px; padding:4px 8px; color:var(--ink-1); background:var(--ink-10); border:1px solid var(--ink-8); border-radius:8px; }
 
 
-.portal-connect-pill { display:inline-flex; align-items:center; flex-wrap:wrap; gap:8px; margin:8px 0 18px; padding:9px 13px; border:1px solid var(--ink-8); border-radius:999px; background:var(--white); color:var(--ink-1); font:inherit; font-size:12px; cursor:pointer; }
+.portal-connect-pill {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 18px;
+  padding: 10px 14px;
+  border: 1px solid var(--ink-8);
+  border-radius: 14px;
+  background: var(--white);
+  color: var(--ink-1);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.portal-connect-pill:hover { background: var(--surface-hover); }
+.portal-connect-pill > span:first-child { color: var(--theme-accent); }
+@media (max-width: 899px) {
+  .portal-connect-pill { margin: 4px 16px 14px; }
+}
 .portal-pill-note { color:var(--ink-4); font-size:11px; }
-.portal-connect-dialog { width:min(440px,calc(100vw - 24px)); padding:22px; border-radius:24px; }
+.portal-connect-dialog { margin-inline:auto; width:min(440px,calc(100vw - 24px)); padding:22px; border-radius:24px; }
 .portal-dialog-heading { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:16px; }
 .portal-dialog-heading h2 { margin:0; font-size:21px; }
 .portal-dialog-heading button { min-width:40px; min-height:40px; border:1px solid var(--ink-8); border-radius:50%; background:var(--white); color:var(--ink-1); font-size:24px; }
@@ -6517,4 +6216,43 @@ p.login-title-big,
   .login-screen .login-form-area, .login-screen.password-step .login-form-area { position:relative; inset:auto; width:100%; box-sizing:border-box; margin:0; order:2; flex:0 0 auto; }
   .login-screen .login-logo--mobile { width:64px; height:64px; }
   .portal-pill-note { display:none; }
+}
+
+.portal-mobile-link { display: none; }
+.login-title-big { margin: 0; }
+.portal-access {
+  display: grid;
+  gap: 12px;
+  margin: 12px 16px;
+  padding: 18px;
+  max-width: 640px;
+  border-radius: 18px;
+  border: 1px solid var(--ink-8);
+  background: var(--white);
+  color: var(--ink-1);
+  font-size: 15px;
+}
+.portal-access p { margin: 0; color: var(--ink-3); font-size: 14px; line-height: 1.5; }
+.portal-access a { color: var(--theme-accent); font-weight: 600; width: fit-content; padding: 6px 0; }
+.portal-connect-dialog .portal-access { margin: 0; padding: 0; border: 0; background: transparent; }
+.portal-connect-dialog .portal-access > strong { display: none; }
+@media (max-width: 1100px) {
+  .login-right-panel { display: none; }
+  .portal-mobile-link { display: flex; align-items: center; justify-content: space-evenly; margin-top: 10px; color: var(--ink-2); font-size: 13px; font-weight: 600; }
+}
+@media (min-width: 900px) and (max-width: 1100px) {
+  .login-screen .login-lanyard-slot { left: 42%; width: 58%; }
+}
+@media (max-width: 899px) and (max-height: 740px) {
+  .login-screen .login-logo--mobile, .login-screen.password-step .login-lanyard-slot { display: none; }
+}
+
+.portal-mobile-link a, .portal-mobile-link button { font: inherit; color: inherit; padding: 6px; }
+.portal-mobile-link button, .login-right-panel button { background: transparent; border: 0; cursor: pointer; text-decoration: underline; }
+@media (max-width: 899px) {
+  .login-screen .login-community-note, .login-screen.password-step .card-palette-control { display: none; }
+  .login-screen .login-form-area { max-width: 450px; margin-inline: auto; }
+}
+@media (min-width: 1101px) and (max-width: 1260px) {
+  .login-screen .login-lanyard-slot { left: 8%; width: 96%; }
 }
